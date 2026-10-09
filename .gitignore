@@ -4,3 +4,8 @@ backend/.venv/
 # Python generated files
 __pycache__/
 *.pyc
+
+# Local environment variables and secrets
+.env
+.env.*
+!.env.example
