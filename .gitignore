@@ -1,0 +1,6 @@
+# Python virtual environment
+backend/.venv/
+
+# Python generated files
+__pycache__/
+*.pyc
