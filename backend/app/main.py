@@ -4,13 +4,15 @@ from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field # add Field to this - JB
 from typing import List, Optional
 from datetime import datetime
 
 from app.database import Base, engine, get_db
 from app.models.sheet import Sheet
 from app.models.marker import Marker
+from app.models.project import Project
+
 
 Base.metadata.create_all(bind=engine)
 
@@ -27,6 +29,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+class ProjectCreate(BaseModel): #added this -JB
+    project_name: str = Field(min_length=1)
 
 class SheetOut(BaseModel):
     id: int
@@ -65,17 +69,110 @@ def read_root():
     return {"status": "ok"}
 
 
+@app.post("/projects", status_code=201)
+def create_project(
+    project: ProjectCreate,
+    db: Session = Depends(get_db)
+):
+    project_name = project.project_name.strip()
+
+    if not project_name:
+        raise HTTPException(
+            status_code=400,
+            detail="Project name cannot be empty"
+        )
+
+    new_project = Project(project_name=project_name)
+
+    db.add(new_project)
+    db.commit()
+    db.refresh(new_project)
+
+    return {
+        "project_id": new_project.project_id,
+        "project_name": new_project.project_name
+    }
+
+
+@app.get("/projects")
+def list_projects(db: Session = Depends(get_db)):
+    projects = db.query(Project).order_by(Project.project_id.desc()).all()
+
+    return [
+        {
+            "project_id": project.project_id,
+            "project_name": project.project_name
+        }
+        for project in projects
+    ]
+
+# Get information for one project
+@app.get("/projects/{project_id}")
+def get_project(project_id: int, db: Session = Depends(get_db)):
+    project = (
+        db.query(Project)
+        .filter(Project.project_id == project_id)
+        .first()
+    )
+
+    if not project:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    return {
+        "project_id": project.project_id,
+        "project_name": project.project_name
+    }
+
+
 @app.get("/sheets", response_model=List[SheetOut])
 def list_sheets(db: Session = Depends(get_db)):
     return db.query(Sheet).order_by(Sheet.id.desc()).all()
 
 
+@app.get("/projects/{project_id}/sheets", response_model=List[SheetOut])
+def list_project_sheets(
+    project_id: int,
+    db: Session = Depends(get_db)
+):
+    project = db.query(Project).filter(
+        Project.project_id == project_id
+    ).first()
+
+    if not project:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    sheets = db.query(Sheet).filter(
+        Sheet.project_id == project_id
+    ).order_by(Sheet.id.desc()).all()
+
+    return sheets
+#
+
 @app.post("/sheets", response_model=SheetOut)
 async def create_sheet(
     name: str = Form(...),
+    project_id: Optional[int] = Form(None),
     file: UploadFile = File(None),
     db: Session = Depends(get_db),
 ):
+    
+    if project_id is not None:
+        project = db.query(Project).filter(
+            Project.project_id == project_id
+        ).first()
+        
+        if not project:
+            raise HTTPException(
+                status_code=404,
+                detail="Project not found"
+            )
+        
     pdf_path = None
 
     if file and file.filename:
@@ -87,7 +184,7 @@ async def create_sheet(
 
         pdf_path = f"/uploads/{filename}"
 
-    new_sheet = Sheet(name=name, pdf_path=pdf_path)
+    new_sheet = Sheet(name=name, pdf_path=pdf_path, project_id=project_id)
     db.add(new_sheet)
     db.commit()
     db.refresh(new_sheet)
