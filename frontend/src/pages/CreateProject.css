@@ -1,0 +1,196 @@
+
+.create-project-page {
+  min-height: 100vh;
+  background: #f3f6fa;
+  color: #14263f;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Header */
+.create-project-header {
+  background: #17263e;
+  color: white;
+  padding: 16px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.create-project-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: none;
+  border: none;
+  color: white;
+  font-size: 20px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.create-project-logo {
+  width: 40px;
+  height: 40px;
+  background: #3b82f6;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.create-project-back {
+  background: none;
+  border: none;
+  color: #cbd5e1;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.create-project-back:hover {
+  color: white;
+}
+
+/* Main content */
+.create-project-main {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 40px 24px;
+}
+
+.create-project-heading {
+  text-align: left;
+  margin-bottom: 28px;
+}
+
+.create-project-heading h1 {
+  color: #14263f;
+  font-size: 28px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  text-align: left;
+}
+
+.create-project-heading p {
+  color: #64748b;
+  font-size: 14px;
+  margin: 0;
+  text-align: left;
+}
+
+/* Form card */
+.create-project-card {
+  background: white;
+  border: 1px solid #d9e1ec;
+  border-radius: 12px;
+  padding: 28px;
+  text-align: left;
+}
+
+.create-project-card form {
+  display: flex;
+  flex-direction: column;
+}
+
+.create-project-card label {
+  color: #14263f;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.create-project-card input {
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: white;
+  color: #14263f;
+  font-size: 14px;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.create-project-card input:focus {
+  outline: none;
+  border-color: #3b82f6;
+}
+
+/* Buttons */
+.create-project-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+}
+
+.create-project-cancel {
+  background: #e2e8f0;
+  color: #334155;
+  border: none;
+  border-radius: 8px;
+  padding: 12px 18px;
+  cursor: pointer;
+}
+
+.create-project-submit,
+.create-project-open {
+  background: #3b82f6;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  padding: 12px 18px;
+  cursor: pointer;
+}
+
+.create-project-submit:hover,
+.create-project-open:hover {
+  background: #2563eb;
+}
+
+.create-project-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Feedback */
+.create-project-message {
+  margin-top: 20px;
+  padding: 16px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  color: #14263f;
+}
+
+.create-project-message p {
+  margin: 0 0 12px;
+}
+
+.create-project-open {
+  margin-top: 4px;
+}
+
+/* Responsive */
+@media (max-width: 700px) {
+  .create-project-header {
+    padding: 16px 20px;
+  }
+
+  .create-project-main {
+    padding: 28px 16px;
+  }
+
+  .create-project-heading h1 {
+    font-size: 24px;
+  }
+
+  .create-project-card {
+    padding: 20px;
+  }
+}
+
+@media (max-width: 480px) {
+  .create-project-actions {
+    flex-direction: column;
+  }
+}

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
@@ -14,6 +14,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 export default function SheetDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const fromProjectId = location.state?.fromProjectId;
 
   const [sheet, setSheet] = useState(null);
   const [numPages, setNumPages] = useState(null);
@@ -112,7 +114,7 @@ export default function SheetDetail() {
     <div className="sheet-detail">
       {/* Top bar */}
       <header className="sheet-header">
-        <button className="back-btn" onClick={() => navigate("/")}>
+        <button className="back-btn" onClick={() => navigate(fromProjectId ? `/projects/${fromProjectId}` : "/")}>
           ← Back
         </button>
 
