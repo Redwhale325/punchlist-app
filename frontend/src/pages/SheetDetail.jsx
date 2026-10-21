@@ -1,11 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Document, Page, pdfjs } from "react-pdf";
-import "react-pdf/dist/Page/AnnotationLayer.css";
-import "react-pdf/dist/Page/TextLayer.css";
 import "./SheetDetail.css";
 
-// Configure pdf.js worker
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
   import.meta.url
@@ -22,10 +19,20 @@ export default function SheetDetail() {
   const [pageNumber, setPageNumber] = useState(1);
   const [menuOpen, setMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-
   const [markers, setMarkers] = useState([]);
   const [placingMarker, setPlacingMarker] = useState(false);
   const pageWrapperRef = useRef(null);
+
+  const [showTaskForm, setShowTaskForm] = useState(false);
+  const [pendingClick, setPendingClick] = useState(null);
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [taskType, setTaskType] = useState("");
+  const [taskRoom, setTaskRoom] = useState("");
+
+  // Task detail panel
+  const [selectedTask, setSelectedTask] = useState(null);
+  const [evidenceFile, setEvidenceFile] = useState(null);
 
   useEffect(() => {
     fetch(`http://127.0.0.1:8000/sheets/${id}`)
@@ -38,70 +45,118 @@ export default function SheetDetail() {
   }, [id]);
 
   useEffect(() => {
-    fetchMarkers();
-  }, [id]);
-
-  const fetchMarkers = () => {
     fetch(`http://127.0.0.1:8000/sheets/${id}/markers`)
       .then((res) => res.json())
-      .then((data) => setMarkers(data))
-      .catch((err) => console.error("Failed to load markers:", err));
+      .then(setMarkers)
+      .catch(console.error);
+  }, [id]);
+
+  const handlePageClick = (e) => {
+    if (!placingMarker || !pageWrapperRef.current) return;
+    const rect = pageWrapperRef.current.getBoundingClientRect();
+    setPendingClick({
+      xNorm: (e.clientX - rect.left) / rect.width,
+      yNorm: (e.clientY - rect.top) / rect.height,
+    });
+    setShowTaskForm(true);
   };
 
-  function onDocumentLoadSuccess({ numPages }) {
-    setNumPages(numPages);
-  }
+  const handleCreateTaskAndMarker = async () => {
+    if (!taskTitle.trim() || !pendingClick) return;
 
-  const handlePageClick = async (e) => {
-    if (!placingMarker || !pageWrapperRef.current) return;
-
-    const rect = pageWrapperRef.current.getBoundingClientRect();
-    const xNorm = (e.clientX - rect.left) / rect.width;
-    const yNorm = (e.clientY - rect.top) / rect.height;
-
-    const label = window.prompt("Add a note for this marker (optional):") || "";
-
-    try {
-      const res = await fetch(`http://127.0.0.1:8000/sheets/${id}/markers`, {
+    const taskRes = await fetch(
+      `http://127.0.0.1:8000/projects/${fromProjectId || sheet?.project_id}/tasks`,
+      {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          page_number: pageNumber,
-          x_norm: xNorm,
-          y_norm: yNorm,
-          label,
+          title: taskTitle,
+          description: taskDescription || null,
+          type: taskType || null,
+          room_or_location: taskRoom || null,
+          sheet_id: Number(id),
         }),
-      });
-
-      if (res.ok) {
-        const created = await res.json();
-        setMarkers((prev) => [...prev, created]);
-        setPlacingMarker(false);
-      } else {
-        const errText = await res.text();
-        console.error("Create marker failed:", res.status, errText);
-        alert("Failed to create marker. Check console for details.");
       }
-    } catch (err) {
-      console.error("Create marker threw an exception:", err);
-      alert(`Something went wrong placing the marker: ${err.message}`);
+    );
+
+    if (!taskRes.ok) {
+      alert("Failed to create task");
+      return;
+    }
+    const task = await taskRes.json();
+
+    const markerRes = await fetch(`http://127.0.0.1:8000/sheets/${id}/markers`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        page_number: pageNumber,
+        x_norm: pendingClick.xNorm,
+        y_norm: pendingClick.yNorm,
+        label: taskTitle,
+        task_id: task.id,
+      }),
+    });
+
+    if (markerRes.ok) {
+      const marker = await markerRes.json();
+      setMarkers((prev) => [...prev, marker]);
+    }
+
+    setShowTaskForm(false);
+    setPlacingMarker(false);
+    setPendingClick(null);
+    setTaskTitle("");
+    setTaskDescription("");
+    setTaskType("");
+    setTaskRoom("");
+  };
+
+  const openTaskDetail = async (marker) => {
+    if (!marker.task_id) {
+      alert("This marker has no linked task.");
+      return;
+    }
+    const res = await fetch(`http://127.0.0.1:8000/projects/${fromProjectId || sheet?.project_id}/tasks`);
+    const tasks = await res.json();
+    const task = tasks.find((t) => t.id === marker.task_id);
+    if (task) {
+      setSelectedTask({ ...task, markerId: marker.id });
+    }
+  };
+
+  const markComplete = async () => {
+    if (!selectedTask) return;
+    const formData = new FormData();
+    formData.append("status", "Closed");
+
+    const res = await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}`, {
+      method: "PATCH",
+      body: formData,
+    });
+
+    if (res.ok) {
+      if (evidenceFile) {
+        const evidenceForm = new FormData();
+        evidenceForm.append("file", evidenceFile);
+        await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}/evidence`, {
+          method: "POST",
+          body: evidenceForm,
+        });
+      }
+      setSelectedTask(null);
+      setEvidenceFile(null);
+      alert("Task marked complete.");
+    } else {
+      alert("Failed to update task");
     }
   };
 
   const handleDeleteMarker = async (markerId) => {
     if (!window.confirm("Delete this marker?")) return;
-
-    try {
-      const res = await fetch(`http://127.0.0.1:8000/markers/${markerId}`, {
-        method: "DELETE",
-      });
-      if (res.ok) {
-        setMarkers((prev) => prev.filter((m) => m.id !== markerId));
-      } else {
-        alert("Failed to delete marker.");
-      }
-    } catch (err) {
-      console.error("Delete marker threw an exception:", err);
+    const res = await fetch(`http://127.0.0.1:8000/markers/${markerId}`, { method: "DELETE" });
+    if (res.ok) {
+      setMarkers((prev) => prev.filter((m) => m.id !== markerId));
+      setSelectedTask(null);
     }
   };
 
@@ -112,14 +167,14 @@ export default function SheetDetail() {
 
   return (
     <div className="sheet-detail">
-      {/* Top bar */}
       <header className="sheet-header">
-        <button className="back-btn" onClick={() => navigate(fromProjectId ? `/projects/${fromProjectId}` : "/")}>
+        <button
+          className="back-btn"
+          onClick={() => navigate(fromProjectId ? `/projects/${fromProjectId}` : "/")}
+        >
           ← Back
         </button>
-
         <h1>{sheet.name}</h1>
-
         <div className="header-actions">
           <button
             className={placingMarker ? "btn-primary" : "btn-secondary"}
@@ -130,86 +185,68 @@ export default function SheetDetail() {
           <button className="btn-secondary" onClick={() => setMenuOpen(!menuOpen)}>
             ⋮ Menu
           </button>
-
           {menuOpen && (
             <div className="popup-menu">
-              <button onClick={() => alert("Insert new page – coming soon")}>
-                + New Page
-              </button>
-              <button onClick={() => alert("Replace / Insert PDF – coming soon")}>
-                Insert PDF
-              </button>
-              <button onClick={() => alert("Export report – coming soon")}>
-                Export Report
-              </button>
+              <button onClick={() => alert("Coming soon")}>+ New Page</button>
+              <button onClick={() => alert("Coming soon")}>Insert PDF</button>
+              <button onClick={() => alert("Coming soon")}>Export Report</button>
               <button onClick={() => setMenuOpen(false)}>Close</button>
             </div>
           )}
         </div>
       </header>
 
-      {/* PDF Viewer */}
       <div className="pdf-container">
         {sheet.pdf_path ? (
           <>
-            <div
-              className="pdf-page-wrapper"
-              ref={pageWrapperRef}
-              onClick={handlePageClick}
-              style={{
-                position: "relative",
-                display: "inline-block",
-                cursor: placingMarker ? "crosshair" : "default",
-              }}
-            >
+            <div ref={pageWrapperRef} style={{ position: "relative", display: "inline-block" }}>
               <Document
                 file={`http://127.0.0.1:8000${sheet.pdf_path}`}
-                onLoadSuccess={onDocumentLoadSuccess}
-                loading={<p>Loading PDF...</p>}
+                onLoadSuccess={({ numPages }) => setNumPages(numPages)}
               >
                 <Page pageNumber={pageNumber} width={900} />
               </Document>
 
+              {placingMarker && (
+                <div
+                  onClick={handlePageClick}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    zIndex: 10,
+                    cursor: "crosshair",
+                    background: "rgba(0,0,0,0.01)",
+                  }}
+                />
+              )}
+
               {markersOnThisPage.map((m) => (
                 <div
                   key={m.id}
+                  className="marker-pin"
                   title={m.label || "Marker"}
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleDeleteMarker(m.id);
+                    openTaskDetail(m);
                   }}
                   style={{
-                    position: "absolute",
                     left: `${m.x_norm * 100}%`,
                     top: `${m.y_norm * 100}%`,
-                    transform: "translate(-50%, -100%)",
-                    width: "24px",
-                    height: "24px",
-                    borderRadius: "50% 50% 50% 0",
-                    background: "#e8590c",
-                    border: "2px solid white",
-                    boxShadow: "0 1px 4px rgba(0,0,0,0.4)",
-                    cursor: "pointer",
                   }}
                 />
               ))}
             </div>
 
-            {numPages && (
+            {numPages > 1 && (
               <div className="page-controls">
-                <button
-                  disabled={pageNumber <= 1}
-                  onClick={() => setPageNumber((p) => p - 1)}
-                >
+                <button disabled={pageNumber <= 1} onClick={() => setPageNumber((p) => p - 1)}>
                   Previous
                 </button>
-                <span>
-                  Page {pageNumber} of {numPages}
-                </span>
-                <button
-                  disabled={pageNumber >= numPages}
-                  onClick={() => setPageNumber((p) => p + 1)}
-                >
+                <span>Page {pageNumber} of {numPages}</span>
+                <button disabled={pageNumber >= numPages} onClick={() => setPageNumber((p) => p + 1)}>
                   Next
                 </button>
               </div>
@@ -218,10 +255,83 @@ export default function SheetDetail() {
         ) : (
           <div className="no-pdf">
             <p>No PDF attached to this sheet yet.</p>
-            <p>Use the Menu → Insert PDF to add one.</p>
           </div>
         )}
       </div>
+
+      {/* Create Task form */}
+      {showTaskForm && (
+        <div className="modal-overlay" onClick={() => setShowTaskForm(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Create Task</h3>
+            <input
+              type="text"
+              placeholder="Title (required)"
+              value={taskTitle}
+              onChange={(e) => setTaskTitle(e.target.value)}
+              style={{ width: "100%", marginBottom: "10px" }}
+              autoFocus
+            />
+            <textarea
+              placeholder="Description (optional)"
+              value={taskDescription}
+              onChange={(e) => setTaskDescription(e.target.value)}
+              style={{ width: "100%", marginBottom: "10px", minHeight: "60px" }}
+            />
+            <input
+              type="text"
+              placeholder="Type (e.g. Electrical)"
+              value={taskType}
+              onChange={(e) => setTaskType(e.target.value)}
+              style={{ width: "100%", marginBottom: "10px" }}
+            />
+            <input
+              type="text"
+              placeholder="Room / Location"
+              value={taskRoom}
+              onChange={(e) => setTaskRoom(e.target.value)}
+              style={{ width: "100%", marginBottom: "16px" }}
+            />
+            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
+              <button className="btn-secondary" onClick={() => setShowTaskForm(false)}>Cancel</button>
+              <button className="btn-primary" onClick={handleCreateTaskAndMarker}>Create Task</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Task detail panel */}
+      {selectedTask && (
+        <div className="modal-overlay" onClick={() => setSelectedTask(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>#{selectedTask.task_number} {selectedTask.title}</h3>
+            <p><strong>Status:</strong> {selectedTask.status}</p>
+            {selectedTask.description && <p>{selectedTask.description}</p>}
+            {selectedTask.type && <p><strong>Type:</strong> {selectedTask.type}</p>}
+            {selectedTask.room_or_location && <p><strong>Location:</strong> {selectedTask.room_or_location}</p>}
+
+            <div style={{ margin: "16px 0" }}>
+              <label>Upload evidence (optional)</label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setEvidenceFile(e.target.files[0])}
+                style={{ width: "100%", marginTop: "6px" }}
+              />
+            </div>
+
+            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
+              <button className="btn-secondary" onClick={() => setSelectedTask(null)}>Close</button>
+              <button className="btn-secondary" onClick={() => handleDeleteMarker(selectedTask.markerId)}>
+                Delete Marker
+              </button>
+              <button className="btn-primary" onClick={markComplete}>
+                Mark Complete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
