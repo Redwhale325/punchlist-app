@@ -153,6 +153,12 @@ export default function ProjectHome() {
     }
   };
 
+  const handleLogout = () => {
+    localStorage.removeItem("token");
+    localStorage.removeItem("userName");
+    navigate("/login");
+  };
+
   if (loading) {
     return (
       <div className="project-home-page">
@@ -180,8 +186,8 @@ export default function ProjectHome() {
         <button
           type="button"
           className="project-home-brand"
-          onClick={() => navigate("/")}
-          aria-label="Go to dashboard"
+          onClick={() => navigate("/projects")}
+          aria-label="Go to projects"
         >
           <span className="project-home-logo">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -192,9 +198,15 @@ export default function ProjectHome() {
           </span>
           <span>Punch List</span>
         </button>
-        <button type="button" className="project-home-back" onClick={() => navigate("/projects")}>
-          ← Back to Projects
-        </button>
+
+        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+          <button type="button" className="project-home-back" onClick={() => navigate("/projects")}>
+            ← Back to Projects
+          </button>
+          <button type="button" className="logout-btn" onClick={handleLogout}>
+            Log out
+          </button>
+        </div>
       </header>
 
       <div className="project-home-layout">

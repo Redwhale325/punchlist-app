@@ -6,12 +6,14 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, date
+from passlib.context import CryptContext
 from app.database import Base, engine, get_db
 from app.models.sheet import Sheet
 from app.models.marker import Marker
 from app.models.project import Project
 from app.models.task import Task
+from app.models.user import User
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI()
@@ -27,59 +29,49 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+# ---------- Auth ----------
+class RegisterRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+@app.post("/register")
+def register(data: RegisterRequest, db: Session = Depends(get_db)):
+    existing = db.query(User).filter(User.email == data.email).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user = User(
+        name=data.name,
+        email=data.email,
+        password_hash=pwd_context.hash(data.password),
+        role="user",
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return {"message": "Account created", "user_id": user.user_id}
+
+@app.post("/login")
+def login(data: LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == data.email).first()
+    if not user or not pwd_context.verify(data.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return {"access_token": f"user-{user.user_id}", "user_id": user.user_id, "name": user.name}
+
+# ---------- Projects ----------
 class ProjectCreate(BaseModel):
     project_name: str = Field(min_length=1)
-
-class SheetOut(BaseModel):
-    id: int
-    name: str
-    status: str
-    open_items: int
-    high_priority: int
-    pdf_path: Optional[str] = None
-    class Config:
-        from_attributes = True
-
-class MarkerCreate(BaseModel):
-    page_number: int
-    x_norm: float
-    y_norm: float
-    label: Optional[str] = None
-    task_id: Optional[int] = None
-
-class MarkerOut(BaseModel):
-    id: int
-    sheet_id: int
-    page_number: int
-    x_norm: float
-    y_norm: float
-    label: Optional[str] = None
-    created_at: Optional[datetime] = None
-    class Config:
-        from_attributes = True
-
-class TaskCreate(BaseModel):
-    title: str
     description: Optional[str] = None
-    type: Optional[str] = None
-    room_or_location: Optional[str] = None
-    sheet_id: Optional[int] = None
-    created_by: Optional[str] = None
-
-class TaskOut(BaseModel):
-    id: int
-    project_id: int
-    task_number: int
-    title: str
-    description: Optional[str] = None
-    status: str
-    type: Optional[str] = None
-    room_or_location: Optional[str] = None
-    sheet_id: Optional[int] = None
-    created_by: Optional[str] = None
-    created_at: Optional[datetime] = None
-    class Config:
-        from_attributes = True
+    location: Optional[str] = None
+    start_date: Optional[date] = None
+    expected_end_date: Optional[date] = None
+    status: Optional[str] = "Active"
 
 @app.get("/")
 def read_root():
@@ -90,7 +82,14 @@ def create_project(project: ProjectCreate, db: Session = Depends(get_db)):
     project_name = project.project_name.strip()
     if not project_name:
         raise HTTPException(status_code=400, detail="Project name cannot be empty")
-    new_project = Project(project_name=project_name)
+    new_project = Project(
+        project_name=project_name,
+        description=project.description,
+        location=project.location,
+        start_date=project.start_date,
+        expected_end_date=project.expected_end_date,
+        status=project.status or "Active",
+    )
     db.add(new_project)
     db.commit()
     db.refresh(new_project)
@@ -99,14 +98,42 @@ def create_project(project: ProjectCreate, db: Session = Depends(get_db)):
 @app.get("/projects")
 def list_projects(db: Session = Depends(get_db)):
     projects = db.query(Project).order_by(Project.project_id.desc()).all()
-    return [{"project_id": p.project_id, "project_name": p.project_name} for p in projects]
+    return [
+        {
+            "project_id": p.project_id,
+            "project_name": p.project_name,
+            "description": p.description,
+            "location": p.location,
+            "status": p.status,
+        }
+        for p in projects
+    ]
 
 @app.get("/projects/{project_id}")
 def get_project(project_id: int, db: Session = Depends(get_db)):
     project = db.query(Project).filter(Project.project_id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    return {"project_id": project.project_id, "project_name": project.project_name}
+    return {
+        "project_id": project.project_id,
+        "project_name": project.project_name,
+        "description": project.description,
+        "location": project.location,
+        "start_date": project.start_date,
+        "expected_end_date": project.expected_end_date,
+        "status": project.status,
+    }
+
+# ---------- Sheets ----------
+class SheetOut(BaseModel):
+    id: int
+    name: str
+    status: str
+    open_items: int
+    high_priority: int
+    pdf_path: Optional[str] = None
+    class Config:
+        from_attributes = True
 
 @app.get("/sheets", response_model=List[SheetOut])
 def list_sheets(db: Session = Depends(get_db)):
@@ -169,6 +196,25 @@ def get_sheet(sheet_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Sheet not found")
     return sheet
 
+# ---------- Markers ----------
+class MarkerCreate(BaseModel):
+    page_number: int
+    x_norm: float
+    y_norm: float
+    label: Optional[str] = None
+    task_id: Optional[int] = None
+
+class MarkerOut(BaseModel):
+    id: int
+    sheet_id: int
+    page_number: int
+    x_norm: float
+    y_norm: float
+    label: Optional[str] = None
+    created_at: Optional[datetime] = None
+    class Config:
+        from_attributes = True
+
 @app.get("/sheets/{sheet_id}/markers", response_model=List[MarkerOut])
 def list_markers(sheet_id: int, db: Session = Depends(get_db)):
     sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
@@ -203,6 +249,30 @@ def delete_marker(marker_id: int, db: Session = Depends(get_db)):
     db.commit()
     return {"status": "deleted"}
 
+# ---------- Tasks ----------
+class TaskCreate(BaseModel):
+    title: str
+    description: Optional[str] = None
+    type: Optional[str] = None
+    room_or_location: Optional[str] = None
+    sheet_id: Optional[int] = None
+    created_by: Optional[str] = None
+
+class TaskOut(BaseModel):
+    id: int
+    project_id: int
+    task_number: int
+    title: str
+    description: Optional[str] = None
+    status: str
+    type: Optional[str] = None
+    room_or_location: Optional[str] = None
+    sheet_id: Optional[int] = None
+    created_by: Optional[str] = None
+    created_at: Optional[datetime] = None
+    class Config:
+        from_attributes = True
+
 @app.get("/projects/{project_id}/tasks", response_model=List[TaskOut])
 def list_project_tasks(project_id: int, db: Session = Depends(get_db)):
     project = db.query(Project).filter(Project.project_id == project_id).first()
@@ -215,10 +285,8 @@ def create_task(project_id: int, task: TaskCreate, db: Session = Depends(get_db)
     project = db.query(Project).filter(Project.project_id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-
     last = db.query(Task).filter(Task.project_id == project_id).order_by(Task.task_number.desc()).first()
     next_number = (last.task_number + 1) if last else 1
-
     new_task = Task(
         project_id=project_id,
         task_number=next_number,
@@ -259,12 +327,10 @@ async def upload_evidence(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-
     filename = f"task_{task_id}_{file.filename}"
     save_path = os.path.join("uploads/evidence", filename)
     with open(save_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
-
     return {"filename": filename, "path": f"/uploads/evidence/{filename}"}
 
 @app.get("/projects/{project_id}/punchlist")
@@ -272,9 +338,7 @@ def list_punchlist(project_id: int, db: Session = Depends(get_db)):
     project = db.query(Project).filter(Project.project_id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-
     tasks = db.query(Task).filter(Task.project_id == project_id).order_by(Task.task_number.desc()).all()
-
     result = []
     for t in tasks:
         marker = db.query(Marker).filter(Marker.task_id == t.id).first()
@@ -284,7 +348,6 @@ def list_punchlist(project_id: int, db: Session = Depends(get_db)):
             sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
             sheet_name = sheet.name if sheet else None
             page_number = marker.page_number
-
         result.append({
             "id": t.id,
             "task_number": t.task_number,
