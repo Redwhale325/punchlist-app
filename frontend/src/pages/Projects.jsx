@@ -1,62 +1,37 @@
-
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import "./Projects.css";
 
 export default function Projects() {
   const navigate = useNavigate();
-
   const [projects, setProjects] = useState([]);
-  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
 
   useEffect(() => {
     fetch("http://127.0.0.1:8000/projects")
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error("Failed to load projects");
-        }
-        return response.json();
-      })
-      .then((data) => {
-        setProjects(data);
-      })
-      .catch((err) => {
-        console.error("Failed to load projects:", err);
-        setError("Unable to load projects.");
-      })
-      .finally(() => {
-        setLoading(false);
-      });
+      .then((res) => res.json())
+      .then((data) => setProjects(data))
+      .catch(console.error)
+      .finally(() => setLoading(false));
   }, []);
 
-  const filteredProjects = projects.filter((project) =>
-    project.project_name.toLowerCase().includes(search.toLowerCase())
+  const filtered = projects.filter((p) =>
+    p.project_name.toLowerCase().includes(search.toLowerCase())
   );
+
+  function handleLogout() {
+    localStorage.removeItem("token");
+    localStorage.removeItem("userName");
+    navigate("/login");
+  }
 
   return (
     <div className="projects-page">
-      {/* Header */}
       <header className="projects-header">
-        <button
-          type="button"
-          className="projects-brand"
-          onClick={() => navigate("/")}
-          aria-label="Go to dashboard"
-        >
-          <span className="projects-logo">
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
+        <button className="brand" onClick={() => navigate("/projects")}>
+          <span className="brand-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <rect x="4" y="3" width="10" height="18" rx="1" />
               <path d="M14 9h6v12H4" />
               <path d="M8 7h2M8 11h2M8 15h2M17 13h1M17 17h1" />
@@ -64,116 +39,52 @@ export default function Projects() {
           </span>
           <span>Punch List</span>
         </button>
-
-        <button
-          type="button"
-          className="projects-header-link"
-          onClick={() => navigate("/")}
-        >
-          ← Dashboard
-        </button>
+        <button className="logout-btn" onClick={handleLogout}>Log out</button>
       </header>
 
-      {/* Main content */}
       <main className="projects-main">
         <div className="projects-heading">
-          <div>
-            <h1>Projects</h1>
-            <p>View and manage construction projects</p>
-          </div>
-
-          <button
-            type="button"
-            className="projects-new-button"
-            onClick={() => navigate("/projects/new")}
-          >
-            + New Project
-          </button>
+          <h1>Projects</h1>
+          <p>View and manage construction projects</p>
         </div>
 
-        {/* Project search */}
-        <div className="projects-search-wrapper">
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="11" cy="11" r="8" />
-            <path d="m21 21-4.35-4.35" />
-          </svg>
-
+        <div className="projects-toolbar">
+          <button className="btn-primary" onClick={() => navigate("/projects/new")}>
+            + New Project
+          </button>
           <input
-            type="text"
+            type="search"
             placeholder="Search projects..."
-            aria-label="Search projects"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(e) => setSearch(e.target.value)}
+            className="search-input"
           />
         </div>
 
-        {/* Project list */}
-        <section className="projects-list">
-          {loading ? (
-            <p className="projects-message">Loading projects...</p>
-          ) : error ? (
-            <p className="projects-message" role="alert">
-              {error}
-            </p>
-          ) : filteredProjects.length === 0 ? (
-            <p className="projects-message">
-              {search
-                ? "No projects match your search."
-                : "No projects yet. Create your first project!"}
-            </p>
-          ) : (
-            filteredProjects.map((project) => (
+        {loading ? (
+          <p className="muted">Loading projects...</p>
+        ) : filtered.length === 0 ? (
+          <p className="muted">No projects found.</p>
+        ) : (
+          <div className="projects-list">
+            {filtered.map((p) => (
               <button
-                type="button"
-                key={project.project_id}
-                className="projects-card"
-                onClick={() =>
-                  navigate(`/projects/${project.project_id}`)
-                }
+                key={p.project_id}
+                className="project-card"
+                onClick={() => navigate(`/projects/${p.project_id}`)}
               >
-                <span className="projects-folder-icon">
-                  <svg
-                    width="24"
-                    height="24"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3V7Z" />
-                    <path d="M3 11h18" />
-                  </svg>
-                </span>
-
-                <span className="projects-card-info">
-                  <span className="projects-card-title">
-                    {project.project_name}
-                  </span>
-                  <span className="projects-card-subtitle">
-                    Project ID: {project.project_id}
-                  </span>
-                </span>
-
-                <span className="projects-card-arrow" aria-hidden="true">
-                  →
-                </span>
+                <div className="project-card-left">
+                  <span className="folder-icon">📁</span>
+                  <div>
+                    <strong>{p.project_name}</strong>
+                    <div className="muted">Project ID: {p.project_id}</div>
+                  </div>
+                </div>
+                <span className="arrow">→</span>
               </button>
-            ))
-          )}
-        </section>
+            ))}
+          </div>
+        )}
       </main>
     </div>
   );
