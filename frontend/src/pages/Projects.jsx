@@ -7,9 +7,14 @@ export default function Projects() {
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const role = localStorage.getItem("role");
+  const userName = localStorage.getItem("userName");
 
   useEffect(() => {
-    fetch("http://127.0.0.1:8000/projects")
+    const token = localStorage.getItem("token");
+    fetch("http://127.0.0.1:8000/projects", {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    })
       .then((res) => res.json())
       .then((data) => setProjects(data))
       .catch(console.error)
@@ -23,6 +28,7 @@ export default function Projects() {
   function handleLogout() {
     localStorage.removeItem("token");
     localStorage.removeItem("userName");
+    localStorage.removeItem("role");
     navigate("/login");
   }
 
@@ -39,7 +45,11 @@ export default function Projects() {
           </span>
           <span>Punch List</span>
         </button>
-        <button className="logout-btn" onClick={handleLogout}>Log out</button>
+        <div className="header-right">
+          {role === "admin" && <span className="admin-badge">Admin</span>}
+          <span className="user-name">{userName}</span>
+          <button className="logout-btn" onClick={handleLogout}>Log out</button>
+        </div>
       </header>
 
       <main className="projects-main">
@@ -49,9 +59,11 @@ export default function Projects() {
         </div>
 
         <div className="projects-toolbar">
-          <button className="btn-primary" onClick={() => navigate("/projects/new")}>
-            + New Project
-          </button>
+          {role === "admin" && (
+            <button className="btn-primary" onClick={() => navigate("/projects/new")}>
+              + New Project
+            </button>
+          )}
           <input
             type="search"
             placeholder="Search projects..."

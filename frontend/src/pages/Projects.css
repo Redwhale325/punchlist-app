@@ -17,7 +17,27 @@
   align-items: center;
   gap: 16px;
 }
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 
+.admin-badge {
+  background: #2563eb;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.user-name {
+  color: #94a3b8;
+  font-size: 14px;
+}
 .projects-brand {
   display: flex;
   align-items: center;
@@ -365,3 +385,4 @@
   margin-top: 0.1rem;
 }
 >>>>>>> Stashed changes
+

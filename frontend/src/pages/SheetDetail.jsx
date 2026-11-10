@@ -30,7 +30,6 @@ export default function SheetDetail() {
   const [taskType, setTaskType] = useState("");
   const [taskRoom, setTaskRoom] = useState("");
 
-  // Task detail panel
   const [selectedTask, setSelectedTask] = useState(null);
   const [evidenceFile, setEvidenceFile] = useState(null);
 
@@ -152,12 +151,26 @@ export default function SheetDetail() {
   };
 
   const handleDeleteMarker = async (markerId) => {
-    if (!window.confirm("Delete this marker?")) return;
-    const res = await fetch(`http://127.0.0.1:8000/markers/${markerId}`, { method: "DELETE" });
-    if (res.ok) {
-      setMarkers((prev) => prev.filter((m) => m.id !== markerId));
-      setSelectedTask(null);
+    if (!window.confirm("Delete this marker and its task?")) return;
+
+    await fetch(`http://127.0.0.1:8000/markers/${markerId}`, { method: "DELETE" });
+
+    if (selectedTask?.id) {
+      await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}`, { method: "DELETE" });
     }
+
+    setMarkers((prev) => prev.filter((m) => m.id !== markerId));
+    setSelectedTask(null);
+  };
+
+  const handleExportReport = () => {
+    const projectId = fromProjectId || sheet?.project_id;
+    if (projectId) {
+      window.open(`http://127.0.0.1:8000/projects/${projectId}/report`, "_blank");
+    } else {
+      alert("No project linked to this sheet");
+    }
+    setMenuOpen(false);
   };
 
   if (loading) return <div className="loading">Loading sheet...</div>;
@@ -189,7 +202,7 @@ export default function SheetDetail() {
             <div className="popup-menu">
               <button onClick={() => alert("Coming soon")}>+ New Page</button>
               <button onClick={() => alert("Coming soon")}>Insert PDF</button>
-              <button onClick={() => alert("Coming soon")}>Export Report</button>
+              <button onClick={handleExportReport}>Export Report</button>
               <button onClick={() => setMenuOpen(false)}>Close</button>
             </div>
           )}
@@ -259,7 +272,6 @@ export default function SheetDetail() {
         )}
       </div>
 
-      {/* Create Task form */}
       {showTaskForm && (
         <div className="modal-overlay" onClick={() => setShowTaskForm(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -300,7 +312,6 @@ export default function SheetDetail() {
         </div>
       )}
 
-      {/* Task detail panel */}
       {selectedTask && (
         <div className="modal-overlay" onClick={() => setSelectedTask(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>

@@ -29,6 +29,19 @@ export default function ProjectHome() {
   const [unassignedSheets, setUnassignedSheets] = useState([]);
   const [assignLoading, setAssignLoading] = useState(false);
 
+  const [showTaskModal, setShowTaskModal] = useState(false);
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskDescription, setNewTaskDescription] = useState("");
+  const [newTaskType, setNewTaskType] = useState("");
+  const [newTaskRoom, setNewTaskRoom] = useState("");
+
+  const [inviteRole, setInviteRole] = useState("contractor");
+  const [inviteLink, setInviteLink] = useState("");
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [members, setMembers] = useState([]);
+
+  const role = localStorage.getItem("role");
+
   useEffect(() => {
     setLoading(true);
     setError("");
@@ -82,6 +95,18 @@ export default function ProjectHome() {
       })
       .finally(() => setTasksLoading(false));
   }, [projectId]);
+
+  useEffect(() => {
+    if (role === "admin") {
+      const token = localStorage.getItem("token");
+      fetch(`http://127.0.0.1:8000/projects/${projectId}/members`, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+        .then((res) => res.json())
+        .then(setMembers)
+        .catch(console.error);
+    }
+  }, [projectId, role]);
 
   const openSheet = (sheetId) => {
     navigate(`/sheets/${sheetId}`, { state: { fromProjectId: projectId } });
@@ -153,9 +178,76 @@ export default function ProjectHome() {
     }
   };
 
+  const handleCreateTask = async () => {
+    if (!newTaskTitle.trim()) return;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/projects/${projectId}/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: newTaskTitle,
+          description: newTaskDescription || null,
+          type: newTaskType || null,
+          room_or_location: newTaskRoom || null,
+        }),
+      });
+      if (res.ok) {
+        const created = await res.json();
+        setTasks([{ ...created, sheet_name: null, page_number: null }, ...tasks]);
+        setNewTaskTitle("");
+        setNewTaskDescription("");
+        setNewTaskType("");
+        setNewTaskRoom("");
+        setShowTaskModal(false);
+      } else {
+        alert("Failed to create task");
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Error creating task");
+    }
+  };
+
+  const generateInvite = async () => {
+    setInviteLoading(true);
+    const token = localStorage.getItem("token");
+    try {
+      const res = await fetch(`http://127.0.0.1:8000/projects/${projectId}/invite`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ role: inviteRole })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setInviteLink(data.invite_link);
+      } else {
+        alert("Failed to generate invite");
+      }
+    } catch (err) {
+      console.error(err);
+      alert("Error generating invite");
+    } finally {
+      setInviteLoading(false);
+    }
+  };
+
+  const copyInviteLink = () => {
+    navigator.clipboard.writeText(inviteLink);
+    alert("Link copied!");
+  };
+
+  const handleDownloadReport = () => {
+    window.open(`http://127.0.0.1:8000/projects/${projectId}/report`, "_blank");
+  };
+
   const handleLogout = () => {
     localStorage.removeItem("token");
     localStorage.removeItem("userName");
+    localStorage.removeItem("role");
     navigate("/login");
   };
 
@@ -238,10 +330,15 @@ export default function ProjectHome() {
             >
               <span aria-hidden="true">☷</span> Punch List
             </button>
-            <div className="project-home-nav-item disabled">
-              <span aria-hidden="true">▧</span> Reports
-              <span className="project-home-coming-soon">Later</span>
-            </div>
+            {role === "admin" && (
+              <button
+                type="button"
+                className={`project-home-nav-item ${activeSection === "members" ? "active" : ""}`}
+                onClick={() => setActiveSection("members")}
+              >
+                <span aria-hidden="true">👤</span> Members
+              </button>
+            )}
           </nav>
         </aside>
 
@@ -251,6 +348,11 @@ export default function ProjectHome() {
               <div className="project-home-heading">
                 <h1>Project Overview</h1>
                 <p>{project.project_name}</p>
+                <div style={{ marginTop: "12px" }}>
+                  <button type="button" className="btn-secondary" onClick={handleDownloadReport}>
+                    Download Report
+                  </button>
+                </div>
               </div>
               <div className="project-home-summary">
                 <div className="project-home-stat-card">
@@ -335,6 +437,14 @@ export default function ProjectHome() {
               <div className="project-home-heading">
                 <h1>Punch List</h1>
                 <p>Tasks for {project.project_name}</p>
+                <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
+                  <button type="button" className="btn-primary" onClick={() => setShowTaskModal(true)}>
+                    + New Task
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={handleDownloadReport}>
+                    Download Report
+                  </button>
+                </div>
               </div>
               <section className="project-home-content-card">
                 {tasksLoading ? (
@@ -342,7 +452,7 @@ export default function ProjectHome() {
                 ) : tasksError ? (
                   <p role="alert">{tasksError}</p>
                 ) : tasks.length === 0 ? (
-                  <p>No tasks yet. Create a task when you place a marker, or add one from this page later.</p>
+                  <p>No tasks yet. Create a task or place a marker on a drawing.</p>
                 ) : (
                   <div className="project-home-sheet-list">
                     {tasks.map((t) => (
@@ -364,6 +474,68 @@ export default function ProjectHome() {
                         </span>
                         {t.sheet_id && <span aria-hidden="true">→</span>}
                       </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {activeSection === "members" && role === "admin" && (
+            <>
+              <div className="project-home-heading">
+                <h1>Members</h1>
+                <p>Invite and manage project members</p>
+              </div>
+
+              <section className="project-home-content-card">
+                <h3>Generate Invite Link</h3>
+                <div style={{ display: "flex", gap: "10px", marginBottom: "16px", alignItems: "center" }}>
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value)}
+                    style={{ padding: "8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}
+                  >
+                    <option value="manager">Manager</option>
+                    <option value="reviewer">Reviewer</option>
+                    <option value="contractor">Contractor</option>
+                    <option value="subcontractor">Subcontractor</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={generateInvite}
+                    disabled={inviteLoading}
+                  >
+                    {inviteLoading ? "Generating..." : "Generate Link"}
+                  </button>
+                </div>
+
+                {inviteLink && (
+                  <div style={{ display: "flex", gap: "8px", marginBottom: "20px" }}>
+                    <input
+                      value={inviteLink}
+                      readOnly
+                      style={{ flex: 1, padding: "8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}
+                    />
+                    <button type="button" className="btn-secondary" onClick={copyInviteLink}>
+                      Copy
+                    </button>
+                  </div>
+                )}
+
+                <h3>Current Members</h3>
+                {members.length === 0 ? (
+                  <p>No members yet. Generate an invite link to add members.</p>
+                ) : (
+                  <div className="project-home-sheet-list">
+                    {members.map((m) => (
+                      <div key={m.id} className="project-home-sheet" style={{ cursor: "default" }}>
+                        <span>
+                          <strong>{m.name}</strong>
+                          <small>{m.email} · {m.role}</small>
+                        </span>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -424,6 +596,47 @@ export default function ProjectHome() {
             )}
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <button className="btn-secondary" onClick={() => setShowAssignModal(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showTaskModal && (
+        <div className="modal-overlay" onClick={() => setShowTaskModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Create Task</h3>
+            <input
+              type="text"
+              placeholder="Task title..."
+              value={newTaskTitle}
+              onChange={(e) => setNewTaskTitle(e.target.value)}
+              style={{ width: "100%", marginBottom: "12px" }}
+              autoFocus
+            />
+            <textarea
+              placeholder="Description (optional)"
+              value={newTaskDescription}
+              onChange={(e) => setNewTaskDescription(e.target.value)}
+              style={{ width: "100%", marginBottom: "12px" }}
+              rows={3}
+            />
+            <input
+              type="text"
+              placeholder="Type (optional)"
+              value={newTaskType}
+              onChange={(e) => setNewTaskType(e.target.value)}
+              style={{ width: "100%", marginBottom: "12px" }}
+            />
+            <input
+              type="text"
+              placeholder="Room/Location (optional)"
+              value={newTaskRoom}
+              onChange={(e) => setNewTaskRoom(e.target.value)}
+              style={{ width: "100%", marginBottom: "16px" }}
+            />
+            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
+              <button className="btn-secondary" onClick={() => setShowTaskModal(false)}>Cancel</button>
+              <button className="btn-primary" onClick={handleCreateTask}>Create</button>
             </div>
           </div>
         </div>
