@@ -27,6 +27,7 @@ export default function Login() {
       const data = await res.json();
       localStorage.setItem("token", data.access_token);
       localStorage.setItem("userName", data.name || "");
+      localStorage.setItem("role", data.role || "user");
       window.location.href = "/projects";
     } catch (err) {
       setError(err.message);
@@ -75,7 +76,7 @@ export default function Login() {
         </form>
 
         <p className="login-footer">
-          Don’t have an account? <a href="/register">Create one</a>
+          Don't have an account? <a href="/register">Create one</a>
         </p>
       </div>
     </div>

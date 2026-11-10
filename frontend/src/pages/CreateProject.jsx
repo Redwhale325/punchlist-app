@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import "./CreateProject.css";
 
@@ -15,6 +15,13 @@ export default function CreateProject() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    const role = localStorage.getItem("role");
+    if (role !== "admin") {
+      navigate("/projects");
+    }
+  }, [navigate]);
+
   function handleChange(e) {
     setForm({ ...form, [e.target.name]: e.target.value });
   }
@@ -28,13 +35,21 @@ export default function CreateProject() {
     setError("");
     setLoading(true);
 
+    const token = localStorage.getItem("token");
+
     try {
       const res = await fetch("http://127.0.0.1:8000/projects", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify(form),
       });
-      if (!res.ok) throw new Error("Failed to create project");
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || "Failed to create project");
+      }
       const data = await res.json();
       navigate(`/projects/${data.project_id}`);
     } catch (err) {

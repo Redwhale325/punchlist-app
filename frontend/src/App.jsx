@@ -5,7 +5,9 @@ import CreateProject from "./pages/CreateProject";
 import Projects from "./pages/Projects";
 import ProjectHome from "./pages/ProjectHome";
 import Login from "./pages/Login";
+import Admin from "./pages/Admin";
 import Register from "./pages/Register";
+import JoinProject from "./pages/JoinProject";
 
 function RequireAuth({ children }) {
   const token = localStorage.getItem("token");
@@ -25,6 +27,8 @@ function App() {
         <Route path="/projects/new" element={<RequireAuth><CreateProject /></RequireAuth>} />
         <Route path="/projects" element={<RequireAuth><Projects /></RequireAuth>} />
         <Route path="/projects/:projectId" element={<RequireAuth><ProjectHome /></RequireAuth>} />
+        <Route path="/join/:code" element={<JoinProject />} />
+        <Route path="/admin" element={<Admin />} />
       </Routes>
     </BrowserRouter>
   );
