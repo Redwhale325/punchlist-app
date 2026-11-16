@@ -346,20 +346,68 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
     }
 
 
-# ---------- PDF Report ----------
+# ---------- PDF Report (with filters) ----------
 @app.get("/projects/{project_id}/report")
-def generate_report(project_id: int, db: Session = Depends(get_db)):
+def generate_report(
+    project_id: int,
+    status: Optional[str] = None,
+    type: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    photos: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
     project = db.query(Project).filter(Project.project_id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    tasks = db.query(Task).filter(Task.project_id == project_id).order_by(Task.task_number.asc()).all()
+    query = db.query(Task).filter(Task.project_id == project_id)
+
+    status_label = "All"
+    if status and status.lower() not in ("all", ""):
+        s = status.lower()
+        if s == "open":
+            query = query.filter(Task.status != "Closed")
+            status_label = "Open (not completed)"
+        elif s in ("completed", "closed"):
+            query = query.filter(Task.status == "Closed")
+            status_label = "Completed"
+        else:
+            query = query.filter(Task.status == status)
+            status_label = status
+
+    type_label = "All"
+    if type and type.strip() and type.lower() != "all":
+        query = query.filter(Task.type.ilike(f"%{type.strip()}%"))
+        type_label = type.strip()
+
+    assigned_label = "All"
+    if assigned_to and assigned_to.strip() and assigned_to.lower() != "all":
+        query = query.filter(Task.assigned_to.ilike(f"%{assigned_to.strip()}%"))
+        assigned_label = assigned_to.strip()
+
+    photos_label = "All"
+    if photos and photos.lower() not in ("all", ""):
+        p = photos.lower()
+        if p == "before":
+            query = query.filter(Task.before_image.isnot(None))
+            photos_label = "Has before photo"
+        elif p == "after":
+            query = query.filter(Task.after_image.isnot(None))
+            photos_label = "Has after photo"
+        elif p == "both":
+            query = query.filter(Task.before_image.isnot(None), Task.after_image.isnot(None))
+            photos_label = "Has both photos"
+        elif p == "none":
+            query = query.filter(Task.before_image.is_(None), Task.after_image.is_(None))
+            photos_label = "No photos"
+
+    tasks = query.order_by(Task.task_number.asc()).all()
 
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
     width, height = letter
 
-    # Page 1 — Cover
+    # Cover page
     c.setFont("Helvetica-Bold", 16)
     c.drawString(1 * inch, height - 1 * inch, project.project_name or "Project Report")
     c.setFont("Helvetica", 12)
@@ -370,24 +418,33 @@ def generate_report(project_id: int, db: Session = Depends(get_db)):
     c.setFont("Helvetica-Bold", 11)
     c.drawString(1 * inch, y, "Filters Applied")
     c.setFont("Helvetica", 10)
-    y -= 0.3 * inch
-    c.drawString(1 * inch, y, "Status: All")
-    y -= 0.2 * inch
+    y -= 0.25 * inch
+    c.drawString(1 * inch, y, f"Status: {status_label}")
+    y -= 0.22 * inch
+    c.drawString(1 * inch, y, f"Type: {type_label}")
+    y -= 0.22 * inch
+    c.drawString(1 * inch, y, f"Assigned to: {assigned_label}")
+    y -= 0.22 * inch
+    c.drawString(1 * inch, y, f"Photos: {photos_label}")
+    y -= 0.22 * inch
     c.drawString(1 * inch, y, f"Tasks: {len(tasks)}")
 
-    y -= 0.5 * inch
+    y -= 0.45 * inch
     c.setFont("Helvetica-Bold", 11)
     c.drawString(1 * inch, y, "Contents")
     c.setFont("Helvetica", 10)
-    for t in tasks[:25]:
-        y -= 0.22 * inch
-        if y < 1 * inch:
-            break
-        c.drawString(1 * inch, y, f"#{t.task_number}  {t.title or 'Untitled'}")
+    if not tasks:
+        y -= 0.25 * inch
+        c.drawString(1 * inch, y, "No tasks match these filters.")
+    else:
+        for t in tasks[:25]:
+            y -= 0.22 * inch
+            if y < 1 * inch:
+                break
+            c.drawString(1 * inch, y, f"#{t.task_number}  {t.title or 'Untitled'}")
 
     c.showPage()
 
-    # One page per task
     for t in tasks:
         c.setFont("Helvetica-Bold", 14)
         c.drawString(0.5 * inch, height - 0.7 * inch, f"#{t.task_number} {t.title or 'Untitled'}")
@@ -398,33 +455,38 @@ def generate_report(project_id: int, db: Session = Depends(get_db)):
         c.setFont("Helvetica", 10)
         c.drawString(0.5 * inch, y - 0.2 * inch, t.status or "Open")
 
-        y -= 0.6 * inch
+        y -= 0.55 * inch
         c.setFont("Helvetica-Bold", 10)
         c.drawString(0.5 * inch, y, "TYPE")
         c.setFont("Helvetica", 10)
         c.drawString(0.5 * inch, y - 0.2 * inch, t.type or "")
 
-        y -= 0.6 * inch
+        y -= 0.55 * inch
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(0.5 * inch, y, "ASSIGNED TO")
+        c.setFont("Helvetica", 10)
+        c.drawString(0.5 * inch, y - 0.2 * inch, t.assigned_to or "Unassigned")
+
+        y -= 0.55 * inch
         c.setFont("Helvetica-Bold", 10)
         c.drawString(0.5 * inch, y, "DESCRIPTION")
         c.setFont("Helvetica", 10)
         desc = (t.description or "")[:80]
         c.drawString(0.5 * inch, y - 0.2 * inch, desc)
 
-        y -= 0.6 * inch
+        y -= 0.55 * inch
         c.setFont("Helvetica-Bold", 10)
         c.drawString(0.5 * inch, y, "LOCATION")
         c.setFont("Helvetica", 10)
         c.drawString(0.5 * inch, y - 0.2 * inch, t.room_or_location or "")
 
-        y -= 0.6 * inch
+        y -= 0.55 * inch
         c.setFont("Helvetica-Bold", 10)
         c.drawString(0.5 * inch, y, "CREATED")
         c.setFont("Helvetica", 10)
         created = t.created_at.strftime("%b %d, %Y") if t.created_at else ""
         c.drawString(0.5 * inch, y - 0.2 * inch, created)
 
-        # Find marker and sheet, generate zoomed image
         marker = db.query(Marker).filter(Marker.task_id == t.id).first()
         sheet_image_path = None
 
@@ -443,7 +505,6 @@ def generate_report(project_id: int, db: Session = Depends(get_db)):
                         if images:
                             img = images[0]
                             img_w, img_h = img.size
-
                             cx = int(marker.x_norm * img_w)
                             cy = int(marker.y_norm * img_h)
                             crop_size = 400
@@ -485,12 +546,45 @@ def generate_report(project_id: int, db: Session = Depends(get_db)):
             c.setFont("Helvetica", 9)
             c.drawCentredString(6 * inch, height - 2.1 * inch, "No sheet image")
 
-        c.rect(4.5 * inch, height - 5.5 * inch, 3 * inch, 2 * inch)
-        c.setFont("Helvetica", 9)
-        c.drawCentredString(6 * inch, height - 4.6 * inch, "Before photo")
+        before_path = os.path.join(".", t.before_image.lstrip("/")) if t.before_image else None
+        if before_path and os.path.exists(before_path):
+            try:
+                c.drawImage(
+                    before_path,
+                    4.5 * inch,
+                    height - 5.5 * inch,
+                    width=3 * inch,
+                    height=2 * inch,
+                    preserveAspectRatio=True
+                )
+            except Exception:
+                c.rect(4.5 * inch, height - 5.5 * inch, 3 * inch, 2 * inch)
+                c.setFont("Helvetica", 9)
+                c.drawCentredString(6 * inch, height - 4.6 * inch, "Before photo")
+        else:
+            c.rect(4.5 * inch, height - 5.5 * inch, 3 * inch, 2 * inch)
+            c.setFont("Helvetica", 9)
+            c.drawCentredString(6 * inch, height - 4.6 * inch, "Before photo")
 
-        c.rect(4.5 * inch, height - 8 * inch, 3 * inch, 2 * inch)
-        c.drawCentredString(6 * inch, height - 7.1 * inch, "After photo")
+        after_path = os.path.join(".", t.after_image.lstrip("/")) if t.after_image else None
+        if after_path and os.path.exists(after_path):
+            try:
+                c.drawImage(
+                    after_path,
+                    4.5 * inch,
+                    height - 8 * inch,
+                    width=3 * inch,
+                    height=2 * inch,
+                    preserveAspectRatio=True
+                )
+            except Exception:
+                c.rect(4.5 * inch, height - 8 * inch, 3 * inch, 2 * inch)
+                c.setFont("Helvetica", 9)
+                c.drawCentredString(6 * inch, height - 7.1 * inch, "After photo")
+        else:
+            c.rect(4.5 * inch, height - 8 * inch, 3 * inch, 2 * inch)
+            c.setFont("Helvetica", 9)
+            c.drawCentredString(6 * inch, height - 7.1 * inch, "After photo")
 
         c.showPage()
 
@@ -665,6 +759,7 @@ class TaskCreate(BaseModel):
     room_or_location: Optional[str] = None
     sheet_id: Optional[int] = None
     created_by: Optional[str] = None
+    assigned_to: Optional[str] = None
 
 
 class TaskOut(BaseModel):
@@ -678,6 +773,9 @@ class TaskOut(BaseModel):
     room_or_location: Optional[str] = None
     sheet_id: Optional[int] = None
     created_by: Optional[str] = None
+    assigned_to: Optional[str] = None
+    before_image: Optional[str] = None
+    after_image: Optional[str] = None
     created_at: Optional[datetime] = None
     class Config:
         from_attributes = True
@@ -707,6 +805,7 @@ def create_task(project_id: int, task: TaskCreate, db: Session = Depends(get_db)
         room_or_location=task.room_or_location,
         sheet_id=task.sheet_id,
         created_by=task.created_by,
+        assigned_to=task.assigned_to,
         status="Open",
     )
     db.add(new_task)
@@ -719,13 +818,16 @@ def create_task(project_id: int, task: TaskCreate, db: Session = Depends(get_db)
 def update_task(
     task_id: int,
     status: Optional[str] = Form(None),
+    assigned_to: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    if status:
+    if status is not None:
         task.status = status
+    if assigned_to is not None:
+        task.assigned_to = assigned_to.strip() or None
     db.commit()
     db.refresh(task)
     return task
@@ -741,8 +843,8 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
     return {"status": "deleted"}
 
 
-@app.post("/tasks/{task_id}/evidence")
-async def upload_evidence(
+@app.post("/tasks/{task_id}/before-image")
+async def upload_before_image(
     task_id: int,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -750,11 +852,33 @@ async def upload_evidence(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    filename = f"task_{task_id}_{file.filename}"
+    filename = f"task_{task_id}_before_{file.filename}"
     save_path = os.path.join("uploads/evidence", filename)
     with open(save_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
-    return {"filename": filename, "path": f"/uploads/evidence/{filename}"}
+    task.before_image = f"/uploads/evidence/{filename}"
+    db.commit()
+    db.refresh(task)
+    return {"path": task.before_image}
+
+
+@app.post("/tasks/{task_id}/after-image")
+async def upload_after_image(
+    task_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    filename = f"task_{task_id}_after_{file.filename}"
+    save_path = os.path.join("uploads/evidence", filename)
+    with open(save_path, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+    task.after_image = f"/uploads/evidence/{filename}"
+    db.commit()
+    db.refresh(task)
+    return {"path": task.after_image}
 
 
 @app.get("/projects/{project_id}/punchlist")
@@ -783,6 +907,9 @@ def list_punchlist(project_id: int, db: Session = Depends(get_db)):
             "sheet_id": t.sheet_id,
             "sheet_name": sheet_name,
             "page_number": page_number,
+            "assigned_to": t.assigned_to,
+            "before_image": t.before_image,
+            "after_image": t.after_image,
             "created_at": t.created_at,
         })
     return result
