@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
+import { authHeaders, can } from "../auth";
 import "./ProjectHome.css";
 
 export default function ProjectHome() {
@@ -40,16 +41,19 @@ export default function ProjectHome() {
   const [inviteLoading, setInviteLoading] = useState(false);
   const [members, setMembers] = useState([]);
 
-  const role = localStorage.getItem("role");
+  const [projectRole, setProjectRole] = useState(null);
+  const globalRole = localStorage.getItem("role");
 
   useEffect(() => {
     setLoading(true);
     setError("");
     setProject(null);
 
-    fetch(`http://127.0.0.1:8000/projects/${projectId}`)
+    fetch(`http://127.0.0.1:8000/projects/${projectId}`, {
+      headers: authHeaders(),
+    })
       .then((response) => {
-        if (!response.ok) throw new Error("Project not found");
+        if (!response.ok) throw new Error("Project not found or no access");
         return response.json();
       })
       .then((data) => setProject(data))
@@ -61,11 +65,22 @@ export default function ProjectHome() {
   }, [projectId]);
 
   useEffect(() => {
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/my-role`, {
+      headers: authHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setProjectRole(d?.role || null))
+      .catch(() => setProjectRole(null));
+  }, [projectId]);
+
+  useEffect(() => {
     setSheets([]);
     setSheetsLoading(true);
     setSheetsError("");
 
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/sheets`)
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/sheets`, {
+      headers: authHeaders(),
+    })
       .then((response) => {
         if (!response.ok) throw new Error("Failed to load drawing sheets");
         return response.json();
@@ -83,7 +98,9 @@ export default function ProjectHome() {
     setTasksLoading(true);
     setTasksError("");
 
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/punchlist`)
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/punchlist`, {
+      headers: authHeaders(),
+    })
       .then((response) => {
         if (!response.ok) throw new Error("Failed to load punch list");
         return response.json();
@@ -97,16 +114,15 @@ export default function ProjectHome() {
   }, [projectId]);
 
   useEffect(() => {
-    if (role === "admin") {
-      const token = localStorage.getItem("token");
+    if (can(projectRole, "invite")) {
       fetch(`http://127.0.0.1:8000/projects/${projectId}/members`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: authHeaders(),
       })
-        .then((res) => res.json())
+        .then((res) => (res.ok ? res.json() : []))
         .then(setMembers)
         .catch(console.error);
     }
-  }, [projectId, role]);
+  }, [projectId, projectRole]);
 
   const openSheet = (sheetId) => {
     navigate(`/sheets/${sheetId}`, { state: { fromProjectId: projectId } });
@@ -123,6 +139,7 @@ export default function ProjectHome() {
     try {
       const res = await fetch("http://127.0.0.1:8000/sheets", {
         method: "POST",
+        headers: authHeaders(),
         body: formData,
       });
       if (res.ok) {
@@ -132,7 +149,8 @@ export default function ProjectHome() {
         setNewSheetFile(null);
         setShowSheetModal(false);
       } else {
-        alert("Failed to create sheet");
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || "Failed to create sheet");
       }
     } catch (err) {
       console.error(err);
@@ -144,9 +162,11 @@ export default function ProjectHome() {
     setShowAssignModal(true);
     setAssignLoading(true);
     try {
-      const res = await fetch("http://127.0.0.1:8000/sheets/unassigned");
+      const res = await fetch("http://127.0.0.1:8000/sheets/unassigned", {
+        headers: authHeaders(),
+      });
       const data = await res.json();
-      setUnassignedSheets(data);
+      setUnassignedSheets(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error(err);
       alert("Failed to load unassigned sheets");
@@ -160,17 +180,22 @@ export default function ProjectHome() {
     formData.append("project_id", projectId);
 
     try {
-      const res = await fetch(`http://127.0.0.1:8000/sheets/${sheetId}/assign`, {
-        method: "PATCH",
-        body: formData,
-      });
+      const res = await fetch(
+        `http://127.0.0.1:8000/sheets/${sheetId}/assign`,
+        {
+          method: "PATCH",
+          headers: authHeaders(),
+          body: formData,
+        }
+      );
       if (res.ok) {
         const assigned = await res.json();
         setSheets([assigned, ...sheets]);
         setUnassignedSheets(unassignedSheets.filter((s) => s.id !== sheetId));
         setShowAssignModal(false);
       } else {
-        alert("Failed to assign sheet");
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || "Failed to assign sheet");
       }
     } catch (err) {
       console.error(err);
@@ -182,26 +207,33 @@ export default function ProjectHome() {
     if (!newTaskTitle.trim()) return;
 
     try {
-      const res = await fetch(`http://127.0.0.1:8000/projects/${projectId}/tasks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: newTaskTitle,
-          description: newTaskDescription || null,
-          type: newTaskType || null,
-          room_or_location: newTaskRoom || null,
-        }),
-      });
+      const res = await fetch(
+        `http://127.0.0.1:8000/projects/${projectId}/tasks`,
+        {
+          method: "POST",
+          headers: authHeaders(true),
+          body: JSON.stringify({
+            title: newTaskTitle,
+            description: newTaskDescription || null,
+            type: newTaskType || null,
+            room_or_location: newTaskRoom || null,
+          }),
+        }
+      );
       if (res.ok) {
         const created = await res.json();
-        setTasks([{ ...created, sheet_name: null, page_number: null }, ...tasks]);
+        setTasks([
+          { ...created, sheet_name: null, page_number: null },
+          ...tasks,
+        ]);
         setNewTaskTitle("");
         setNewTaskDescription("");
         setNewTaskType("");
         setNewTaskRoom("");
         setShowTaskModal(false);
       } else {
-        alert("Failed to create task");
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || "Failed to create task");
       }
     } catch (err) {
       console.error(err);
@@ -211,21 +243,21 @@ export default function ProjectHome() {
 
   const generateInvite = async () => {
     setInviteLoading(true);
-    const token = localStorage.getItem("token");
     try {
-      const res = await fetch(`http://127.0.0.1:8000/projects/${projectId}/invite`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({ role: inviteRole })
-      });
+      const res = await fetch(
+        `http://127.0.0.1:8000/projects/${projectId}/invite`,
+        {
+          method: "POST",
+          headers: authHeaders(true),
+          body: JSON.stringify({ role: inviteRole }),
+        }
+      );
       if (res.ok) {
         const data = await res.json();
         setInviteLink(data.invite_link);
       } else {
-        alert("Failed to generate invite");
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || "Failed to generate invite");
       }
     } catch (err) {
       console.error(err);
@@ -241,7 +273,24 @@ export default function ProjectHome() {
   };
 
   const handleDownloadReport = () => {
-    window.open(`http://127.0.0.1:8000/projects/${projectId}/report`, "_blank");
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/report`, {
+      headers: authHeaders(),
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to generate report");
+        return res.blob();
+      })
+      .then((blob) => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `punchlist_${projectId}.pdf`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      })
+      .catch((err) => {
+        console.error(err);
+        alert(err.message || "Export failed");
+      });
   };
 
   const handleLogout = () => {
@@ -282,7 +331,17 @@ export default function ProjectHome() {
           aria-label="Go to projects"
         >
           <span className="project-home-logo">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
               <rect x="4" y="3" width="10" height="18" rx="1" />
               <path d="M14 9h6v12H4" />
               <path d="M8 7h2M8 11h2M8 15h2M17 13h1M17 17h1" />
@@ -292,7 +351,24 @@ export default function ProjectHome() {
         </button>
 
         <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          <button type="button" className="project-home-back" onClick={() => navigate("/projects")}>
+          {projectRole && (
+            <span
+              style={{
+                fontSize: "12px",
+                background: "#e2e8f0",
+                padding: "4px 10px",
+                borderRadius: "999px",
+                textTransform: "capitalize",
+              }}
+            >
+              {projectRole}
+            </span>
+          )}
+          <button
+            type="button"
+            className="project-home-back"
+            onClick={() => navigate("/projects")}
+          >
             ← Back to Projects
           </button>
           <button type="button" className="logout-btn" onClick={handleLogout}>
@@ -311,29 +387,37 @@ export default function ProjectHome() {
           <nav className="project-home-nav" aria-label="Project navigation">
             <button
               type="button"
-              className={`project-home-nav-item ${activeSection === "overview" ? "active" : ""}`}
+              className={`project-home-nav-item ${
+                activeSection === "overview" ? "active" : ""
+              }`}
               onClick={() => setActiveSection("overview")}
             >
               <span aria-hidden="true">▦</span> Overview
             </button>
             <button
               type="button"
-              className={`project-home-nav-item ${activeSection === "drawings" ? "active" : ""}`}
+              className={`project-home-nav-item ${
+                activeSection === "drawings" ? "active" : ""
+              }`}
               onClick={() => setActiveSection("drawings")}
             >
               <span aria-hidden="true">▤</span> Drawings
             </button>
             <button
               type="button"
-              className={`project-home-nav-item ${activeSection === "punchlist" ? "active" : ""}`}
+              className={`project-home-nav-item ${
+                activeSection === "punchlist" ? "active" : ""
+              }`}
               onClick={() => setActiveSection("punchlist")}
             >
               <span aria-hidden="true">☷</span> Punch List
             </button>
-            {role === "admin" && (
+            {can(projectRole, "invite") && (
               <button
                 type="button"
-                className={`project-home-nav-item ${activeSection === "members" ? "active" : ""}`}
+                className={`project-home-nav-item ${
+                  activeSection === "members" ? "active" : ""
+                }`}
                 onClick={() => setActiveSection("members")}
               >
                 <span aria-hidden="true">👤</span> Members
@@ -349,7 +433,11 @@ export default function ProjectHome() {
                 <h1>Project Overview</h1>
                 <p>{project.project_name}</p>
                 <div style={{ marginTop: "12px" }}>
-                  <button type="button" className="btn-secondary" onClick={handleDownloadReport}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleDownloadReport}
+                  >
                     Download Report
                   </button>
                 </div>
@@ -357,17 +445,27 @@ export default function ProjectHome() {
               <div className="project-home-summary">
                 <div className="project-home-stat-card">
                   <p>Drawing Sheets</p>
-                  <h2>{sheetsLoading || sheetsError ? "—" : sheets.length}</h2>
+                  <h2>
+                    {sheetsLoading || sheetsError ? "—" : sheets.length}
+                  </h2>
                 </div>
                 <div className="project-home-stat-card">
                   <p>Open Items</p>
-                  <h2>{tasksLoading || tasksError ? "—" : tasks.filter(t => t.status === "Open").length}</h2>
+                  <h2>
+                    {tasksLoading || tasksError
+                      ? "—"
+                      : tasks.filter((t) => t.status === "Open").length}
+                  </h2>
                 </div>
               </div>
               <section className="project-home-content-card">
                 <div className="project-home-section-heading">
                   <h2>Drawing Sheets</h2>
-                  <button type="button" className="project-home-link" onClick={() => setActiveSection("drawings")}>
+                  <button
+                    type="button"
+                    className="project-home-link"
+                    onClick={() => setActiveSection("drawings")}
+                  >
                     View All →
                   </button>
                 </div>
@@ -380,7 +478,12 @@ export default function ProjectHome() {
                 ) : (
                   <div className="project-home-sheet-list">
                     {sheets.slice(0, 3).map((sheet) => (
-                      <button type="button" key={sheet.id} className="project-home-sheet" onClick={() => openSheet(sheet.id)}>
+                      <button
+                        type="button"
+                        key={sheet.id}
+                        className="project-home-sheet"
+                        onClick={() => openSheet(sheet.id)}
+                      >
                         <span>
                           <strong>{sheet.name}</strong>
                           <small>Status: {sheet.status}</small>
@@ -399,14 +502,26 @@ export default function ProjectHome() {
               <div className="project-home-heading">
                 <h1>Drawing Sheets</h1>
                 <p>Drawings for {project.project_name}</p>
-                <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
-                  <button type="button" className="btn-primary" onClick={() => setShowSheetModal(true)}>
-                    + New Sheet
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={openAssignModal}>
-                    + Add Existing Sheet
-                  </button>
-                </div>
+                {can(projectRole, "uploadSheet") && (
+                  <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => setShowSheetModal(true)}
+                    >
+                      + New Sheet
+                    </button>
+                    {globalRole === "admin" && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={openAssignModal}
+                      >
+                        + Add Existing Sheet
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <section className="project-home-content-card">
                 {sheetsLoading ? (
@@ -418,7 +533,12 @@ export default function ProjectHome() {
                 ) : (
                   <div className="project-home-sheet-list">
                     {sheets.map((sheet) => (
-                      <button type="button" key={sheet.id} className="project-home-sheet" onClick={() => openSheet(sheet.id)}>
+                      <button
+                        type="button"
+                        key={sheet.id}
+                        className="project-home-sheet"
+                        onClick={() => openSheet(sheet.id)}
+                      >
                         <span>
                           <strong>{sheet.name}</strong>
                           <small>Status: {sheet.status}</small>
@@ -438,10 +558,20 @@ export default function ProjectHome() {
                 <h1>Punch List</h1>
                 <p>Tasks for {project.project_name}</p>
                 <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
-                  <button type="button" className="btn-primary" onClick={() => setShowTaskModal(true)}>
-                    + New Task
-                  </button>
-                  <button type="button" className="btn-secondary" onClick={handleDownloadReport}>
+                  {can(projectRole, "createTask") && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={() => setShowTaskModal(true)}
+                    >
+                      + New Task
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleDownloadReport}
+                  >
                     Download Report
                   </button>
                 </div>
@@ -452,7 +582,9 @@ export default function ProjectHome() {
                 ) : tasksError ? (
                   <p role="alert">{tasksError}</p>
                 ) : tasks.length === 0 ? (
-                  <p>No tasks yet. Create a task or place a marker on a drawing.</p>
+                  <p>
+                    No tasks yet. Create a task or place a marker on a drawing.
+                  </p>
                 ) : (
                   <div className="project-home-sheet-list">
                     {tasks.map((t) => (
@@ -464,12 +596,15 @@ export default function ProjectHome() {
                         disabled={!t.sheet_id}
                       >
                         <span>
-                          <strong>#{t.task_number} {t.title}</strong>
+                          <strong>
+                            #{t.task_number} {t.title}
+                          </strong>
                           <small>
                             {t.status}
                             {t.sheet_name && ` · ${t.sheet_name}`}
                             {t.page_number && ` · Page ${t.page_number}`}
                             {t.room_or_location && ` · ${t.room_or_location}`}
+                            {t.assigned_to && ` · ${t.assigned_to}`}
                           </small>
                         </span>
                         {t.sheet_id && <span aria-hidden="true">→</span>}
@@ -481,7 +616,7 @@ export default function ProjectHome() {
             </>
           )}
 
-          {activeSection === "members" && role === "admin" && (
+          {activeSection === "members" && can(projectRole, "invite") && (
             <>
               <div className="project-home-heading">
                 <h1>Members</h1>
@@ -490,11 +625,22 @@ export default function ProjectHome() {
 
               <section className="project-home-content-card">
                 <h3>Generate Invite Link</h3>
-                <div style={{ display: "flex", gap: "10px", marginBottom: "16px", alignItems: "center" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    gap: "10px",
+                    marginBottom: "16px",
+                    alignItems: "center",
+                  }}
+                >
                   <select
                     value={inviteRole}
                     onChange={(e) => setInviteRole(e.target.value)}
-                    style={{ padding: "8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}
+                    style={{
+                      padding: "8px",
+                      borderRadius: "6px",
+                      border: "1px solid #e2e8f0",
+                    }}
                   >
                     <option value="manager">Manager</option>
                     <option value="reviewer">Reviewer</option>
@@ -512,13 +658,24 @@ export default function ProjectHome() {
                 </div>
 
                 {inviteLink && (
-                  <div style={{ display: "flex", gap: "8px", marginBottom: "20px" }}>
+                  <div
+                    style={{ display: "flex", gap: "8px", marginBottom: "20px" }}
+                  >
                     <input
                       value={inviteLink}
                       readOnly
-                      style={{ flex: 1, padding: "8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}
+                      style={{
+                        flex: 1,
+                        padding: "8px",
+                        borderRadius: "6px",
+                        border: "1px solid #e2e8f0",
+                      }}
                     />
-                    <button type="button" className="btn-secondary" onClick={copyInviteLink}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={copyInviteLink}
+                    >
                       Copy
                     </button>
                   </div>
@@ -530,10 +687,16 @@ export default function ProjectHome() {
                 ) : (
                   <div className="project-home-sheet-list">
                     {members.map((m) => (
-                      <div key={m.id} className="project-home-sheet" style={{ cursor: "default" }}>
+                      <div
+                        key={m.id}
+                        className="project-home-sheet"
+                        style={{ cursor: "default" }}
+                      >
                         <span>
                           <strong>{m.name}</strong>
-                          <small>{m.email} · {m.role}</small>
+                          <small>
+                            {m.email} · {m.role}
+                          </small>
                         </span>
                       </div>
                     ))}
@@ -563,16 +726,28 @@ export default function ProjectHome() {
               onChange={(e) => setNewSheetFile(e.target.files[0])}
               style={{ width: "100%", marginBottom: "16px" }}
             />
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <button className="btn-secondary" onClick={() => setShowSheetModal(false)}>Cancel</button>
-              <button className="btn-primary" onClick={handleCreateSheet}>Create</button>
+            <div
+              style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
+            >
+              <button
+                className="btn-secondary"
+                onClick={() => setShowSheetModal(false)}
+              >
+                Cancel
+              </button>
+              <button className="btn-primary" onClick={handleCreateSheet}>
+                Create
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {showAssignModal && (
-        <div className="modal-overlay" onClick={() => setShowAssignModal(false)}>
+        <div
+          className="modal-overlay"
+          onClick={() => setShowAssignModal(false)}
+        >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Add Existing Sheet</h3>
             {assignLoading ? (
@@ -580,22 +755,39 @@ export default function ProjectHome() {
             ) : unassignedSheets.length === 0 ? (
               <p>No unassigned sheets available.</p>
             ) : (
-              <div style={{ maxHeight: "300px", overflowY: "auto", marginBottom: "16px" }}>
+              <div
+                style={{
+                  maxHeight: "300px",
+                  overflowY: "auto",
+                  marginBottom: "16px",
+                }}
+              >
                 {unassignedSheets.map((sheet) => (
                   <button
                     key={sheet.id}
                     type="button"
                     className="btn-secondary"
-                    style={{ display: "block", width: "100%", marginBottom: "8px", textAlign: "left" }}
+                    style={{
+                      display: "block",
+                      width: "100%",
+                      marginBottom: "8px",
+                      textAlign: "left",
+                    }}
                     onClick={() => handleAssignSheet(sheet.id)}
                   >
-                    {sheet.name} <small style={{ color: "#64748b" }}>({sheet.status})</small>
+                    {sheet.name}{" "}
+                    <small style={{ color: "#64748b" }}>({sheet.status})</small>
                   </button>
                 ))}
               </div>
             )}
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button className="btn-secondary" onClick={() => setShowAssignModal(false)}>Close</button>
+              <button
+                className="btn-secondary"
+                onClick={() => setShowAssignModal(false)}
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>
@@ -634,9 +826,18 @@ export default function ProjectHome() {
               onChange={(e) => setNewTaskRoom(e.target.value)}
               style={{ width: "100%", marginBottom: "16px" }}
             />
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <button className="btn-secondary" onClick={() => setShowTaskModal(false)}>Cancel</button>
-              <button className="btn-primary" onClick={handleCreateTask}>Create</button>
+            <div
+              style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
+            >
+              <button
+                className="btn-secondary"
+                onClick={() => setShowTaskModal(false)}
+              >
+                Cancel
+              </button>
+              <button className="btn-primary" onClick={handleCreateTask}>
+                Create
+              </button>
             </div>
           </div>
         </div>

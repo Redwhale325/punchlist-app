@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Document, Page, pdfjs } from "react-pdf";
+import { authHeaders, can } from "../auth";
 import "./SheetDetail.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -23,6 +24,8 @@ export default function SheetDetail() {
   const [placingMarker, setPlacingMarker] = useState(false);
   const pageWrapperRef = useRef(null);
 
+  const [projectRole, setProjectRole] = useState(null);
+
   const [showTaskForm, setShowTaskForm] = useState(false);
   const [pendingClick, setPendingClick] = useState(null);
   const [taskTitle, setTaskTitle] = useState("");
@@ -43,9 +46,16 @@ export default function SheetDetail() {
   const [filterAssigned, setFilterAssigned] = useState("");
   const [filterPhotos, setFilterPhotos] = useState("all");
 
+  const projectId = fromProjectId || sheet?.project_id;
+
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/sheets/${id}`)
-      .then((res) => res.json())
+    fetch(`http://127.0.0.1:8000/sheets/${id}`, {
+      headers: authHeaders(),
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to load sheet");
+        return res.json();
+      })
       .then((data) => {
         setSheet(data);
         setLoading(false);
@@ -54,11 +64,26 @@ export default function SheetDetail() {
   }, [id]);
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/sheets/${id}/markers`)
-      .then((res) => res.json())
+    fetch(`http://127.0.0.1:8000/sheets/${id}/markers`, {
+      headers: authHeaders(),
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to load markers");
+        return res.json();
+      })
       .then(setMarkers)
       .catch(console.error);
   }, [id]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/my-role`, {
+      headers: authHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setProjectRole(d?.role || null))
+      .catch(() => setProjectRole(null));
+  }, [projectId]);
 
   const handlePageClick = (e) => {
     if (!placingMarker || !pageWrapperRef.current) return;
@@ -72,12 +97,17 @@ export default function SheetDetail() {
 
   const handleCreateTaskAndMarker = async () => {
     if (!taskTitle.trim() || !pendingClick) return;
+    const pid = fromProjectId || sheet?.project_id;
+    if (!pid) {
+      alert("No project linked");
+      return;
+    }
 
     const taskRes = await fetch(
-      `http://127.0.0.1:8000/projects/${fromProjectId || sheet?.project_id}/tasks`,
+      `http://127.0.0.1:8000/projects/${pid}/tasks`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders(true),
         body: JSON.stringify({
           title: taskTitle,
           description: taskDescription || null,
@@ -90,26 +120,33 @@ export default function SheetDetail() {
     );
 
     if (!taskRes.ok) {
-      alert("Failed to create task");
+      const err = await taskRes.json().catch(() => ({}));
+      alert(err.detail || "Failed to create task");
       return;
     }
     const task = await taskRes.json();
 
-    const markerRes = await fetch(`http://127.0.0.1:8000/sheets/${id}/markers`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        page_number: pageNumber,
-        x_norm: pendingClick.xNorm,
-        y_norm: pendingClick.yNorm,
-        label: taskTitle,
-        task_id: task.id,
-      }),
-    });
+    const markerRes = await fetch(
+      `http://127.0.0.1:8000/sheets/${id}/markers`,
+      {
+        method: "POST",
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          page_number: pageNumber,
+          x_norm: pendingClick.xNorm,
+          y_norm: pendingClick.yNorm,
+          label: taskTitle,
+          task_id: task.id,
+        }),
+      }
+    );
 
     if (markerRes.ok) {
       const marker = await markerRes.json();
       setMarkers((prev) => [...prev, marker]);
+    } else {
+      const err = await markerRes.json().catch(() => ({}));
+      alert(err.detail || "Task created but marker failed");
     }
 
     setShowTaskForm(false);
@@ -127,9 +164,15 @@ export default function SheetDetail() {
       alert("This marker has no linked task.");
       return;
     }
+    const pid = fromProjectId || sheet?.project_id;
     const res = await fetch(
-      `http://127.0.0.1:8000/projects/${fromProjectId || sheet?.project_id}/tasks`
+      `http://127.0.0.1:8000/projects/${pid}/tasks`,
+      { headers: authHeaders() }
     );
+    if (!res.ok) {
+      alert("Failed to load tasks");
+      return;
+    }
     const tasks = await res.json();
     const task = tasks.find((t) => t.id === marker.task_id);
     if (task) {
@@ -144,16 +187,46 @@ export default function SheetDetail() {
     if (!selectedTask) return;
     const formData = new FormData();
     formData.append("assigned_to", assignName);
-    const res = await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}`, {
-      method: "PATCH",
-      body: formData,
-    });
+    const res = await fetch(
+      `http://127.0.0.1:8000/tasks/${selectedTask.id}`,
+      {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: formData,
+      }
+    );
     if (res.ok) {
       const updated = await res.json();
       setSelectedTask((prev) => ({ ...prev, assigned_to: updated.assigned_to }));
       alert("Assignment saved");
     } else {
-      alert("Failed to save assignment");
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || "Failed to save assignment");
+    }
+  };
+
+  const setTaskStatus = async (status) => {
+    if (!selectedTask) return;
+    const formData = new FormData();
+    formData.append("status", status);
+    const res = await fetch(
+      `http://127.0.0.1:8000/tasks/${selectedTask.id}`,
+      {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: formData,
+      }
+    );
+    if (res.ok) {
+      const updated = await res.json();
+      setSelectedTask((prev) => ({ ...prev, status: updated.status }));
+      if (status === "Closed") {
+        setSelectedTask(null);
+        alert("Task marked complete.");
+      }
+    } else {
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || "Failed to update status");
     }
   };
 
@@ -177,9 +250,13 @@ export default function SheetDetail() {
     try {
       const res = await fetch(endpoint, {
         method: "POST",
+        headers: authHeaders(),
         body: formData,
       });
-      if (!res.ok) throw new Error("Upload failed");
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Upload failed");
+      }
       const data = await res.json();
 
       setSelectedTask((prev) => ({
@@ -191,41 +268,29 @@ export default function SheetDetail() {
       else setAfterFile(null);
     } catch (err) {
       console.error(err);
-      alert(`Failed to upload ${type} image`);
+      alert(err.message || `Failed to upload ${type} image`);
     } finally {
       setUploading(false);
-    }
-  };
-
-  const markComplete = async () => {
-    if (!selectedTask) return;
-
-    const formData = new FormData();
-    formData.append("status", "Closed");
-
-    const res = await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}`, {
-      method: "PATCH",
-      body: formData,
-    });
-
-    if (res.ok) {
-      setSelectedTask(null);
-      setBeforeFile(null);
-      setAfterFile(null);
-      alert("Task marked complete.");
-    } else {
-      alert("Failed to update task");
     }
   };
 
   const handleDeleteMarker = async (markerId) => {
     if (!window.confirm("Delete this marker and its task?")) return;
 
-    await fetch(`http://127.0.0.1:8000/markers/${markerId}`, { method: "DELETE" });
+    const mRes = await fetch(
+      `http://127.0.0.1:8000/markers/${markerId}`,
+      { method: "DELETE", headers: authHeaders() }
+    );
+    if (!mRes.ok) {
+      const err = await mRes.json().catch(() => ({}));
+      alert(err.detail || "Failed to delete marker");
+      return;
+    }
 
     if (selectedTask?.id) {
       await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}`, {
         method: "DELETE",
+        headers: authHeaders(),
       });
     }
 
@@ -239,8 +304,8 @@ export default function SheetDetail() {
   };
 
   const runExport = () => {
-    const projectId = fromProjectId || sheet?.project_id;
-    if (!projectId) {
+    const pid = fromProjectId || sheet?.project_id;
+    if (!pid) {
       alert("No project linked to this sheet");
       return;
     }
@@ -251,10 +316,28 @@ export default function SheetDetail() {
     if (filterAssigned.trim()) params.set("assigned_to", filterAssigned.trim());
     if (filterPhotos && filterPhotos !== "all") params.set("photos", filterPhotos);
 
+    const token = localStorage.getItem("token");
     const qs = params.toString();
-    const url = `http://127.0.0.1:8000/projects/${projectId}/report${qs ? `?${qs}` : ""}`;
-    window.open(url, "_blank");
-    setShowExportModal(false);
+    // window.open cannot set Authorization header; use fetch + blob instead
+    const url = `http://127.0.0.1:8000/projects/${pid}/report${qs ? `?${qs}` : ""}`;
+
+    fetch(url, { headers: authHeaders() })
+      .then((res) => {
+        if (!res.ok) throw new Error("Failed to generate report");
+        return res.blob();
+      })
+      .then((blob) => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `punchlist_${pid}.pdf`;
+        a.click();
+        URL.revokeObjectURL(a.href);
+        setShowExportModal(false);
+      })
+      .catch((err) => {
+        console.error(err);
+        alert(err.message || "Export failed");
+      });
   };
 
   if (loading) return <div className="loading">Loading sheet...</div>;
@@ -275,13 +358,20 @@ export default function SheetDetail() {
         </button>
         <h1>{sheet.name}</h1>
         <div className="header-actions">
+          {can(projectRole, "placeMarker") && (
+            <button
+              className={placingMarker ? "btn-primary" : "btn-secondary"}
+              onClick={() => setPlacingMarker((p) => !p)}
+            >
+              {placingMarker
+                ? "Click on the drawing to place..."
+                : "+ Add Marker"}
+            </button>
+          )}
           <button
-            className={placingMarker ? "btn-primary" : "btn-secondary"}
-            onClick={() => setPlacingMarker((p) => !p)}
+            className="btn-secondary"
+            onClick={() => setMenuOpen(!menuOpen)}
           >
-            {placingMarker ? "Click on the drawing to place..." : "+ Add Marker"}
-          </button>
-          <button className="btn-secondary" onClick={() => setMenuOpen(!menuOpen)}>
             ⋮ Menu
           </button>
           {menuOpen && (
@@ -309,7 +399,7 @@ export default function SheetDetail() {
                 <Page pageNumber={pageNumber} width={900} />
               </Document>
 
-              {placingMarker && (
+              {placingMarker && can(projectRole, "placeMarker") && (
                 <div
                   onClick={handlePageClick}
                   style={{
@@ -401,15 +491,22 @@ export default function SheetDetail() {
               onChange={(e) => setTaskRoom(e.target.value)}
               style={{ width: "100%", marginBottom: "10px" }}
             />
-            <input
-              type="text"
-              placeholder="Assigned to (optional)"
-              value={taskAssignedTo}
-              onChange={(e) => setTaskAssignedTo(e.target.value)}
-              style={{ width: "100%", marginBottom: "16px" }}
-            />
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <button className="btn-secondary" onClick={() => setShowTaskForm(false)}>
+            {can(projectRole, "assign") && (
+              <input
+                type="text"
+                placeholder="Assigned to (optional)"
+                value={taskAssignedTo}
+                onChange={(e) => setTaskAssignedTo(e.target.value)}
+                style={{ width: "100%", marginBottom: "16px" }}
+              />
+            )}
+            <div
+              style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
+            >
+              <button
+                className="btn-secondary"
+                onClick={() => setShowTaskForm(false)}
+              >
                 Cancel
               </button>
               <button className="btn-primary" onClick={handleCreateTaskAndMarker}>
@@ -422,7 +519,11 @@ export default function SheetDetail() {
 
       {selectedTask && (
         <div className="modal-overlay" onClick={() => setSelectedTask(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "480px" }}>
+          <div
+            className="modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: "480px" }}
+          >
             <h3>
               #{selectedTask.task_number} {selectedTask.title}
             </h3>
@@ -446,102 +547,188 @@ export default function SheetDetail() {
               </p>
             )}
 
-            <div style={{ margin: "12px 0", borderTop: "1px solid #e2e8f0", paddingTop: "12px" }}>
-              <label style={{ fontWeight: 600, display: "block", marginBottom: "6px" }}>
-                Assigned to
-              </label>
-              <div style={{ display: "flex", gap: "8px" }}>
-                <input
-                  type="text"
-                  placeholder="Name of person responsible"
-                  value={assignName}
-                  onChange={(e) => setAssignName(e.target.value)}
+            {can(projectRole, "assign") && (
+              <div
+                style={{
+                  margin: "12px 0",
+                  borderTop: "1px solid #e2e8f0",
+                  paddingTop: "12px",
+                }}
+              >
+                <label
                   style={{
-                    flex: 1,
-                    padding: "8px",
-                    borderRadius: "6px",
-                    border: "1px solid #cbd5e1",
+                    fontWeight: 600,
+                    display: "block",
+                    marginBottom: "6px",
                   }}
-                />
-                <button className="btn-secondary" onClick={saveAssignment}>
-                  Save
-                </button>
+                >
+                  Assigned to
+                </label>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <input
+                    type="text"
+                    placeholder="Name of person responsible"
+                    value={assignName}
+                    onChange={(e) => setAssignName(e.target.value)}
+                    style={{
+                      flex: 1,
+                      padding: "8px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                    }}
+                  />
+                  <button className="btn-secondary" onClick={saveAssignment}>
+                    Save
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
-            <div style={{ margin: "16px 0", borderTop: "1px solid #e2e8f0", paddingTop: "12px" }}>
-              <label style={{ fontWeight: 600, display: "block", marginBottom: "6px" }}>
-                Before photo
-              </label>
-              {selectedTask.before_image ? (
-                <img
-                  src={`http://127.0.0.1:8000${selectedTask.before_image}`}
-                  alt="Before"
+            {can(projectRole, "uploadPhoto") && (
+              <>
+                <div
                   style={{
-                    width: "100%",
-                    maxHeight: "180px",
-                    objectFit: "cover",
-                    borderRadius: "8px",
-                    marginBottom: "8px",
+                    margin: "16px 0",
+                    borderTop: "1px solid #e2e8f0",
+                    paddingTop: "12px",
                   }}
-                />
-              ) : (
-                <p style={{ color: "#94a3b8", fontSize: "13px", marginBottom: "8px" }}>
-                  No before photo yet
-                </p>
-              )}
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(e) => setBeforeFile(e.target.files[0])}
-                style={{ width: "100%", marginBottom: "6px" }}
-              />
-              <button
-                className="btn-secondary"
-                disabled={!beforeFile || uploading}
-                onClick={() => uploadImage("before")}
-                style={{ width: "100%" }}
-              >
-                {uploading ? "Uploading…" : "Upload Before Photo"}
-              </button>
-            </div>
+                >
+                  <label
+                    style={{
+                      fontWeight: 600,
+                      display: "block",
+                      marginBottom: "6px",
+                    }}
+                  >
+                    Before photo
+                  </label>
+                  {selectedTask.before_image ? (
+                    <img
+                      src={`http://127.0.0.1:8000${selectedTask.before_image}`}
+                      alt="Before"
+                      style={{
+                        width: "100%",
+                        maxHeight: "180px",
+                        objectFit: "cover",
+                        borderRadius: "8px",
+                        marginBottom: "8px",
+                      }}
+                    />
+                  ) : (
+                    <p
+                      style={{
+                        color: "#94a3b8",
+                        fontSize: "13px",
+                        marginBottom: "8px",
+                      }}
+                    >
+                      No before photo yet
+                    </p>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => setBeforeFile(e.target.files[0])}
+                    style={{ width: "100%", marginBottom: "6px" }}
+                  />
+                  <button
+                    className="btn-secondary"
+                    disabled={!beforeFile || uploading}
+                    onClick={() => uploadImage("before")}
+                    style={{ width: "100%" }}
+                  >
+                    {uploading ? "Uploading…" : "Upload Before Photo"}
+                  </button>
+                </div>
 
-            <div style={{ margin: "16px 0", borderTop: "1px solid #e2e8f0", paddingTop: "12px" }}>
-              <label style={{ fontWeight: 600, display: "block", marginBottom: "6px" }}>
-                After photo
-              </label>
-              {selectedTask.after_image ? (
-                <img
-                  src={`http://127.0.0.1:8000${selectedTask.after_image}`}
-                  alt="After"
+                <div
                   style={{
-                    width: "100%",
-                    maxHeight: "180px",
-                    objectFit: "cover",
-                    borderRadius: "8px",
-                    marginBottom: "8px",
+                    margin: "16px 0",
+                    borderTop: "1px solid #e2e8f0",
+                    paddingTop: "12px",
                   }}
-                />
-              ) : (
-                <p style={{ color: "#94a3b8", fontSize: "13px", marginBottom: "8px" }}>
-                  No after photo yet
-                </p>
-              )}
-              <input
-                type="file"
-                accept="image/*"
-                onChange={(e) => setAfterFile(e.target.files[0])}
-                style={{ width: "100%", marginBottom: "6px" }}
-              />
-              <button
-                className="btn-secondary"
-                disabled={!afterFile || uploading}
-                onClick={() => uploadImage("after")}
-                style={{ width: "100%" }}
-              >
-                {uploading ? "Uploading…" : "Upload After Photo"}
-              </button>
-            </div>
+                >
+                  <label
+                    style={{
+                      fontWeight: 600,
+                      display: "block",
+                      marginBottom: "6px",
+                    }}
+                  >
+                    After photo
+                  </label>
+                  {selectedTask.after_image ? (
+                    <img
+                      src={`http://127.0.0.1:8000${selectedTask.after_image}`}
+                      alt="After"
+                      style={{
+                        width: "100%",
+                        maxHeight: "180px",
+                        objectFit: "cover",
+                        borderRadius: "8px",
+                        marginBottom: "8px",
+                      }}
+                    />
+                  ) : (
+                    <p
+                      style={{
+                        color: "#94a3b8",
+                        fontSize: "13px",
+                        marginBottom: "8px",
+                      }}
+                    >
+                      No after photo yet
+                    </p>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => setAfterFile(e.target.files[0])}
+                    style={{ width: "100%", marginBottom: "6px" }}
+                  />
+                  <button
+                    className="btn-secondary"
+                    disabled={!afterFile || uploading}
+                    onClick={() => uploadImage("after")}
+                    style={{ width: "100%" }}
+                  >
+                    {uploading ? "Uploading…" : "Upload After Photo"}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* read-only photo view for reviewers */}
+            {!can(projectRole, "uploadPhoto") && (
+              <>
+                {selectedTask.before_image && (
+                  <img
+                    src={`http://127.0.0.1:8000${selectedTask.before_image}`}
+                    alt="Before"
+                    style={{
+                      width: "100%",
+                      maxHeight: "160px",
+                      objectFit: "cover",
+                      borderRadius: "8px",
+                      marginTop: "12px",
+                    }}
+                  />
+                )}
+                {selectedTask.after_image && (
+                  <img
+                    src={`http://127.0.0.1:8000${selectedTask.after_image}`}
+                    alt="After"
+                    style={{
+                      width: "100%",
+                      maxHeight: "160px",
+                      objectFit: "cover",
+                      borderRadius: "8px",
+                      marginTop: "12px",
+                    }}
+                  />
+                )}
+              </>
+            )}
 
             <div
               style={{
@@ -549,34 +736,71 @@ export default function SheetDetail() {
                 gap: "10px",
                 justifyContent: "flex-end",
                 marginTop: "16px",
+                flexWrap: "wrap",
               }}
             >
-              <button className="btn-secondary" onClick={() => setSelectedTask(null)}>
-                Close
-              </button>
               <button
                 className="btn-secondary"
-                onClick={() => handleDeleteMarker(selectedTask.markerId)}
+                onClick={() => setSelectedTask(null)}
               >
-                Delete Marker
+                Close
               </button>
-              <button className="btn-primary" onClick={markComplete}>
-                Mark Complete
-              </button>
+              {can(projectRole, "deleteTask") && (
+                <button
+                  className="btn-secondary"
+                  onClick={() => handleDeleteMarker(selectedTask.markerId)}
+                >
+                  Delete Marker
+                </button>
+              )}
+              {can(projectRole, "readyForReview") &&
+                selectedTask.status !== "Closed" &&
+                selectedTask.status !== "Ready for Review" && (
+                  <button
+                    className="btn-secondary"
+                    onClick={() => setTaskStatus("Ready for Review")}
+                  >
+                    Ready for Review
+                  </button>
+                )}
+              {can(projectRole, "closeTask") &&
+                selectedTask.status !== "Closed" && (
+                  <button
+                    className="btn-primary"
+                    onClick={() => setTaskStatus("Closed")}
+                  >
+                    Mark Complete
+                  </button>
+                )}
             </div>
           </div>
         </div>
       )}
 
       {showExportModal && (
-        <div className="modal-overlay" onClick={() => setShowExportModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: "420px" }}>
+        <div
+          className="modal-overlay"
+          onClick={() => setShowExportModal(false)}
+        >
+          <div
+            className="modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: "420px" }}
+          >
             <h3>Export Report</h3>
-            <p style={{ color: "#64748b", fontSize: "14px", marginBottom: "16px" }}>
+            <p
+              style={{
+                color: "#64748b",
+                fontSize: "14px",
+                marginBottom: "16px",
+              }}
+            >
               Choose filters, then download the PDF.
             </p>
 
-            <label style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}>
+            <label
+              style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}
+            >
               Status
             </label>
             <select
@@ -593,18 +817,22 @@ export default function SheetDetail() {
               <option value="Closed">Closed</option>
             </select>
 
-            <label style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}>
+            <label
+              style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}
+            >
               Problem type
             </label>
             <input
               type="text"
-              placeholder="e.g. Electrical, Plumbing, Leak (leave blank for all)"
+              placeholder="e.g. Electrical, Plumbing (leave blank for all)"
               value={filterType}
               onChange={(e) => setFilterType(e.target.value)}
               style={{ width: "100%", marginBottom: "12px", padding: "8px" }}
             />
 
-            <label style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}>
+            <label
+              style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}
+            >
               Assigned to
             </label>
             <input
@@ -615,7 +843,9 @@ export default function SheetDetail() {
               style={{ width: "100%", marginBottom: "12px", padding: "8px" }}
             />
 
-            <label style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}>
+            <label
+              style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}
+            >
               Photos
             </label>
             <select
@@ -630,8 +860,13 @@ export default function SheetDetail() {
               <option value="none">No photos</option>
             </select>
 
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <button className="btn-secondary" onClick={() => setShowExportModal(false)}>
+            <div
+              style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
+            >
+              <button
+                className="btn-secondary"
+                onClick={() => setShowExportModal(false)}
+              >
                 Cancel
               </button>
               <button className="btn-primary" onClick={runExport}>

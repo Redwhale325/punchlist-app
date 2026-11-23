@@ -35,7 +35,12 @@ app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:5174", "http://localhost:5178", "http://localhost:5179"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://localhost:5178",
+        "http://localhost:5179",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -82,12 +87,13 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
         "access_token": str(user.user_id),
         "user_id": user.user_id,
         "name": user.name,
-        "role": user.role
+        "role": user.role,
     }
 
 
-# ---------- Admin Auth ----------
-def get_current_user(authorization: str = Header(None), db: Session = Depends(get_db)):
+def get_current_user(
+    authorization: str = Header(None), db: Session = Depends(get_db)
+):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Not authenticated")
     token = authorization.split(" ")[1]
@@ -107,6 +113,48 @@ def require_admin(current_user: User = Depends(get_current_user)):
     return current_user
 
 
+# ---------- Project membership / role helpers ----------
+def get_project_role(user: User, project_id: int, db: Session) -> Optional[str]:
+    if user.role == "admin":
+        return "admin"
+    member = (
+        db.query(ProjectMember)
+        .filter(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user.user_id,
+        )
+        .first()
+    )
+    return member.role if member else None
+
+
+def require_project_member(
+    project_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    role = get_project_role(current_user, project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+    return current_user, role
+
+
+@app.get("/projects/{project_id}/my-role")
+def my_project_role(
+    project_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    role = get_project_role(current_user, project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+    return {
+        "project_id": project_id,
+        "role": role,
+        "user_id": current_user.user_id,
+    }
+
+
 class AdminCreate(BaseModel):
     name: str
     email: str
@@ -117,7 +165,7 @@ class AdminCreate(BaseModel):
 def create_admin_user(
     data: AdminCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin)
+    admin: User = Depends(require_admin),
 ):
     existing = db.query(User).filter(User.email == data.email).first()
     if existing:
@@ -126,18 +174,23 @@ def create_admin_user(
         name=data.name,
         email=data.email,
         password_hash=pwd_context.hash(data.password),
-        role="admin"
+        role="admin",
     )
     db.add(new_admin)
     db.commit()
     db.refresh(new_admin)
-    return {"user_id": new_admin.user_id, "name": new_admin.name, "email": new_admin.email, "role": new_admin.role}
+    return {
+        "user_id": new_admin.user_id,
+        "name": new_admin.name,
+        "email": new_admin.email,
+        "role": new_admin.role,
+    }
 
 
 @app.get("/admin/users")
 def list_users(
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin)
+    admin: User = Depends(require_admin),
 ):
     users = db.query(User).all()
     return [
@@ -151,7 +204,7 @@ def update_user_role(
     user_id: int,
     role: str,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin)
+    admin: User = Depends(require_admin),
 ):
     user = db.query(User).filter(User.user_id == user_id).first()
     if not user:
@@ -170,9 +223,13 @@ class InviteCreate(BaseModel):
 def create_invite(
     project_id: int,
     data: InviteCreate,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin)
 ):
+    role = get_project_role(current_user, project_id, db)
+    if role not in ("admin", "manager"):
+        raise HTTPException(status_code=403, detail="Only admin/manager can invite")
+
     project = db.query(Project).filter(Project.project_id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -188,7 +245,7 @@ def create_invite(
         "invite_code": code,
         "invite_link": f"http://localhost:5173/join/{code}",
         "role": data.role,
-        "project_id": project_id
+        "project_id": project_id,
     }
 
 
@@ -203,7 +260,7 @@ def get_invite(code: str):
 def join_project(
     code: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
     if code not in invite_codes:
         raise HTTPException(status_code=404, detail="Invalid or expired invite code")
@@ -212,21 +269,24 @@ def join_project(
     project_id = invite["project_id"]
     role = invite["role"]
 
-    existing = db.query(ProjectMember).filter(
-        ProjectMember.project_id == project_id,
-        ProjectMember.user_id == current_user.user_id
-    ).first()
+    existing = (
+        db.query(ProjectMember)
+        .filter(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == current_user.user_id,
+        )
+        .first()
+    )
     if existing:
         raise HTTPException(status_code=400, detail="Already a member of this project")
 
     member = ProjectMember(
         project_id=project_id,
         user_id=current_user.user_id,
-        role=role
+        role=role,
     )
     db.add(member)
     db.commit()
-
     del invite_codes[code]
 
     return {"message": "Joined project", "project_id": project_id, "role": role}
@@ -235,20 +295,26 @@ def join_project(
 @app.get("/projects/{project_id}/members")
 def list_members(
     project_id: int,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin)
 ):
+    role = get_project_role(current_user, project_id, db)
+    if role not in ("admin", "manager"):
+        raise HTTPException(status_code=403, detail="Only admin/manager can list members")
+
     members = db.query(ProjectMember).filter(ProjectMember.project_id == project_id).all()
     result = []
     for m in members:
         user = db.query(User).filter(User.user_id == m.user_id).first()
-        result.append({
-            "id": m.id,
-            "user_id": m.user_id,
-            "name": user.name if user else "Unknown",
-            "email": user.email if user else "",
-            "role": m.role
-        })
+        result.append(
+            {
+                "id": m.id,
+                "user_id": m.user_id,
+                "name": user.name if user else "Unknown",
+                "email": user.email if user else "",
+                "role": m.role,
+            }
+        )
     return result
 
 
@@ -271,7 +337,7 @@ def read_root():
 def create_project(
     project: ProjectCreate,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_admin)
+    admin: User = Depends(require_admin),
 ):
     project_name = project.project_name.strip()
     if not project_name:
@@ -287,13 +353,16 @@ def create_project(
     db.add(new_project)
     db.commit()
     db.refresh(new_project)
-    return {"project_id": new_project.project_id, "project_name": new_project.project_name}
+    return {
+        "project_id": new_project.project_id,
+        "project_name": new_project.project_name,
+    }
 
 
 @app.get("/projects")
 def list_projects(
     db: Session = Depends(get_db),
-    authorization: str = Header(None)
+    authorization: str = Header(None),
 ):
     is_admin = False
     user_id = None
@@ -305,19 +374,26 @@ def list_projects(
                 is_admin = True
         except ValueError:
             pass
+
     if is_admin:
         projects = db.query(Project).order_by(Project.project_id.desc()).all()
     else:
         if user_id:
-            member_projects = db.query(ProjectMember.project_id).filter(
-                ProjectMember.user_id == user_id
-            ).all()
+            member_projects = (
+                db.query(ProjectMember.project_id)
+                .filter(ProjectMember.user_id == user_id)
+                .all()
+            )
             project_ids = [m.project_id for m in member_projects]
-            projects = db.query(Project).filter(
-                Project.project_id.in_(project_ids)
-            ).order_by(Project.project_id.desc()).all()
+            projects = (
+                db.query(Project)
+                .filter(Project.project_id.in_(project_ids))
+                .order_by(Project.project_id.desc())
+                .all()
+            )
         else:
             projects = []
+
     return [
         {
             "project_id": p.project_id,
@@ -331,7 +407,15 @@ def list_projects(
 
 
 @app.get("/projects/{project_id}")
-def get_project(project_id: int, db: Session = Depends(get_db)):
+def get_project(
+    project_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    role = get_project_role(current_user, project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+
     project = db.query(Project).filter(Project.project_id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -346,7 +430,7 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
     }
 
 
-# ---------- PDF Report (with filters) ----------
+# ---------- PDF Report ----------
 @app.get("/projects/{project_id}/report")
 def generate_report(
     project_id: int,
@@ -354,6 +438,7 @@ def generate_report(
     type: Optional[str] = None,
     assigned_to: Optional[str] = None,
     photos: Optional[str] = None,
+    auth=Depends(require_project_member),
     db: Session = Depends(get_db),
 ):
     project = db.query(Project).filter(Project.project_id == project_id).first()
@@ -395,10 +480,14 @@ def generate_report(
             query = query.filter(Task.after_image.isnot(None))
             photos_label = "Has after photo"
         elif p == "both":
-            query = query.filter(Task.before_image.isnot(None), Task.after_image.isnot(None))
+            query = query.filter(
+                Task.before_image.isnot(None), Task.after_image.isnot(None)
+            )
             photos_label = "Has both photos"
         elif p == "none":
-            query = query.filter(Task.before_image.is_(None), Task.after_image.is_(None))
+            query = query.filter(
+                Task.before_image.is_(None), Task.after_image.is_(None)
+            )
             photos_label = "No photos"
 
     tasks = query.order_by(Task.task_number.asc()).all()
@@ -407,12 +496,15 @@ def generate_report(
     c = canvas.Canvas(buffer, pagesize=letter)
     width, height = letter
 
-    # Cover page
     c.setFont("Helvetica-Bold", 16)
     c.drawString(1 * inch, height - 1 * inch, project.project_name or "Project Report")
     c.setFont("Helvetica", 12)
     c.drawString(1 * inch, height - 1.3 * inch, project.location or "")
-    c.drawString(1 * inch, height - 1.6 * inch, f"Task Report — {datetime.now().strftime('%b %d, %Y')}")
+    c.drawString(
+        1 * inch,
+        height - 1.6 * inch,
+        f"Task Report — {datetime.now().strftime('%b %d, %Y')}",
+    )
 
     y = height - 2.2 * inch
     c.setFont("Helvetica-Bold", 11)
@@ -447,7 +539,9 @@ def generate_report(
 
     for t in tasks:
         c.setFont("Helvetica-Bold", 14)
-        c.drawString(0.5 * inch, height - 0.7 * inch, f"#{t.task_number} {t.title or 'Untitled'}")
+        c.drawString(
+            0.5 * inch, height - 0.7 * inch, f"#{t.task_number} {t.title or 'Untitled'}"
+        )
 
         y = height - 1.2 * inch
         c.setFont("Helvetica-Bold", 10)
@@ -500,7 +594,7 @@ def generate_report(
                             pdf_full_path,
                             first_page=marker.page_number,
                             last_page=marker.page_number,
-                            dpi=100
+                            dpi=100,
                         )
                         if images:
                             img = images[0]
@@ -522,7 +616,7 @@ def generate_report(
                                 [pin_x - r, pin_y - r, pin_x + r, pin_y + r],
                                 fill="orange",
                                 outline="white",
-                                width=3
+                                width=3,
                             )
 
                             tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
@@ -538,7 +632,7 @@ def generate_report(
                 height - 3 * inch,
                 width=3 * inch,
                 height=2 * inch,
-                preserveAspectRatio=True
+                preserveAspectRatio=True,
             )
             os.unlink(sheet_image_path)
         else:
@@ -546,7 +640,9 @@ def generate_report(
             c.setFont("Helvetica", 9)
             c.drawCentredString(6 * inch, height - 2.1 * inch, "No sheet image")
 
-        before_path = os.path.join(".", t.before_image.lstrip("/")) if t.before_image else None
+        before_path = (
+            os.path.join(".", t.before_image.lstrip("/")) if t.before_image else None
+        )
         if before_path and os.path.exists(before_path):
             try:
                 c.drawImage(
@@ -555,7 +651,7 @@ def generate_report(
                     height - 5.5 * inch,
                     width=3 * inch,
                     height=2 * inch,
-                    preserveAspectRatio=True
+                    preserveAspectRatio=True,
                 )
             except Exception:
                 c.rect(4.5 * inch, height - 5.5 * inch, 3 * inch, 2 * inch)
@@ -566,7 +662,9 @@ def generate_report(
             c.setFont("Helvetica", 9)
             c.drawCentredString(6 * inch, height - 4.6 * inch, "Before photo")
 
-        after_path = os.path.join(".", t.after_image.lstrip("/")) if t.after_image else None
+        after_path = (
+            os.path.join(".", t.after_image.lstrip("/")) if t.after_image else None
+        )
         if after_path and os.path.exists(after_path):
             try:
                 c.drawImage(
@@ -575,7 +673,7 @@ def generate_report(
                     height - 8 * inch,
                     width=3 * inch,
                     height=2 * inch,
-                    preserveAspectRatio=True
+                    preserveAspectRatio=True,
                 )
             except Exception:
                 c.rect(4.5 * inch, height - 8 * inch, 3 * inch, 2 * inch)
@@ -594,7 +692,9 @@ def generate_report(
     return StreamingResponse(
         buffer,
         media_type="application/pdf",
-        headers={"Content-Disposition": f"attachment; filename=punchlist_{project_id}.pdf"}
+        headers={
+            "Content-Disposition": f"attachment; filename=punchlist_{project_id}.pdf"
+        },
     )
 
 
@@ -606,21 +706,44 @@ class SheetOut(BaseModel):
     open_items: int
     high_priority: int
     pdf_path: Optional[str] = None
+
     class Config:
         from_attributes = True
 
 
 @app.get("/sheets", response_model=List[SheetOut])
-def list_sheets(db: Session = Depends(get_db)):
-    return db.query(Sheet).order_by(Sheet.id.desc()).all()
+def list_sheets(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.role == "admin":
+        return db.query(Sheet).order_by(Sheet.id.desc()).all()
+    member_ids = [
+        m.project_id
+        for m in db.query(ProjectMember)
+        .filter(ProjectMember.user_id == current_user.user_id)
+        .all()
+    ]
+    return (
+        db.query(Sheet)
+        .filter(Sheet.project_id.in_(member_ids))
+        .order_by(Sheet.id.desc())
+        .all()
+    )
 
 
 @app.get("/projects/{project_id}/sheets", response_model=List[SheetOut])
-def list_project_sheets(project_id: int, db: Session = Depends(get_db)):
-    project = db.query(Project).filter(Project.project_id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    return db.query(Sheet).filter(Sheet.project_id == project_id).order_by(Sheet.id.desc()).all()
+def list_project_sheets(
+    project_id: int,
+    auth=Depends(require_project_member),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Sheet)
+        .filter(Sheet.project_id == project_id)
+        .order_by(Sheet.id.desc())
+        .all()
+    )
 
 
 @app.post("/sheets", response_model=SheetOut)
@@ -628,9 +751,17 @@ async def create_sheet(
     name: str = Form(...),
     project_id: Optional[int] = Form(None),
     file: UploadFile = File(None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     if project_id is not None:
+        role = get_project_role(current_user, project_id, db)
+        if role is None:
+            raise HTTPException(status_code=403, detail="Not a member of this project")
+        if role not in ("admin", "manager"):
+            raise HTTPException(
+                status_code=403, detail="Only admin/manager can upload sheets"
+            )
         project = db.query(Project).filter(Project.project_id == project_id).first()
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -651,12 +782,31 @@ async def create_sheet(
 
 
 @app.get("/sheets/unassigned", response_model=List[SheetOut])
-def list_unassigned_sheets(db: Session = Depends(get_db)):
-    return db.query(Sheet).filter(Sheet.project_id.is_(None)).order_by(Sheet.id.desc()).all()
+def list_unassigned_sheets(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
+    return (
+        db.query(Sheet)
+        .filter(Sheet.project_id.is_(None))
+        .order_by(Sheet.id.desc())
+        .all()
+    )
 
 
 @app.patch("/sheets/{sheet_id}/assign", response_model=SheetOut)
-def assign_sheet_to_project(sheet_id: int, project_id: int = Form(...), db: Session = Depends(get_db)):
+def assign_sheet_to_project(
+    sheet_id: int,
+    project_id: int = Form(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    role = get_project_role(current_user, project_id, db)
+    if role not in ("admin", "manager"):
+        raise HTTPException(status_code=403, detail="Only admin/manager can assign sheets")
+
     sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
     if not sheet:
         raise HTTPException(status_code=404, detail="Sheet not found")
@@ -670,10 +820,18 @@ def assign_sheet_to_project(sheet_id: int, project_id: int = Form(...), db: Sess
 
 
 @app.get("/sheets/{sheet_id}", response_model=SheetOut)
-def get_sheet(sheet_id: int, db: Session = Depends(get_db)):
+def get_sheet(
+    sheet_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
     if not sheet:
         raise HTTPException(status_code=404, detail="Sheet not found")
+    if sheet.project_id is not None:
+        role = get_project_role(current_user, sheet.project_id, db)
+        if role is None:
+            raise HTTPException(status_code=403, detail="Not a member of this project")
     return sheet
 
 
@@ -695,6 +853,7 @@ class MarkerOut(BaseModel):
     label: Optional[str] = None
     task_id: Optional[int] = None
     created_at: Optional[datetime] = None
+
     class Config:
         from_attributes = True
 
@@ -704,18 +863,39 @@ class MarkerUpdate(BaseModel):
 
 
 @app.get("/sheets/{sheet_id}/markers", response_model=List[MarkerOut])
-def list_markers(sheet_id: int, db: Session = Depends(get_db)):
+def list_markers(
+    sheet_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
     if not sheet:
         raise HTTPException(status_code=404, detail="Sheet not found")
+    if sheet.project_id is not None:
+        role = get_project_role(current_user, sheet.project_id, db)
+        if role is None:
+            raise HTTPException(status_code=403, detail="Not a member of this project")
     return db.query(Marker).filter(Marker.sheet_id == sheet_id).all()
 
 
 @app.post("/sheets/{sheet_id}/markers", response_model=MarkerOut)
-def create_marker(sheet_id: int, marker: MarkerCreate, db: Session = Depends(get_db)):
+def create_marker(
+    sheet_id: int,
+    marker: MarkerCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
     if not sheet:
         raise HTTPException(status_code=404, detail="Sheet not found")
+    if sheet.project_id is None:
+        raise HTTPException(status_code=400, detail="Sheet not linked to a project")
+    role = get_project_role(current_user, sheet.project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+    if role not in ("admin", "manager", "contractor", "subcontractor"):
+        raise HTTPException(status_code=403, detail="Not allowed to place markers")
+
     new_marker = Marker(
         sheet_id=sheet_id,
         page_number=marker.page_number,
@@ -731,10 +911,21 @@ def create_marker(sheet_id: int, marker: MarkerCreate, db: Session = Depends(get
 
 
 @app.patch("/markers/{marker_id}")
-def update_marker(marker_id: int, data: MarkerUpdate, db: Session = Depends(get_db)):
+def update_marker(
+    marker_id: int,
+    data: MarkerUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     marker = db.query(Marker).filter(Marker.id == marker_id).first()
     if not marker:
         raise HTTPException(status_code=404, detail="Marker not found")
+    sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
+    if not sheet or sheet.project_id is None:
+        raise HTTPException(status_code=400, detail="Invalid sheet")
+    role = get_project_role(current_user, sheet.project_id, db)
+    if role not in ("admin", "manager", "contractor", "subcontractor"):
+        raise HTTPException(status_code=403, detail="Not allowed to update markers")
     if data.task_id is not None:
         marker.task_id = data.task_id
     db.commit()
@@ -742,10 +933,22 @@ def update_marker(marker_id: int, data: MarkerUpdate, db: Session = Depends(get_
 
 
 @app.delete("/markers/{marker_id}")
-def delete_marker(marker_id: int, db: Session = Depends(get_db)):
+def delete_marker(
+    marker_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     marker = db.query(Marker).filter(Marker.id == marker_id).first()
     if not marker:
         raise HTTPException(status_code=404, detail="Marker not found")
+    sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
+    if not sheet or sheet.project_id is None:
+        raise HTTPException(status_code=400, detail="Invalid sheet")
+    role = get_project_role(current_user, sheet.project_id, db)
+    if role not in ("admin", "manager"):
+        raise HTTPException(
+            status_code=403, detail="Only admin/manager can delete markers"
+        )
     db.delete(marker)
     db.commit()
     return {"status": "deleted"}
@@ -777,24 +980,44 @@ class TaskOut(BaseModel):
     before_image: Optional[str] = None
     after_image: Optional[str] = None
     created_at: Optional[datetime] = None
+
     class Config:
         from_attributes = True
 
 
 @app.get("/projects/{project_id}/tasks", response_model=List[TaskOut])
-def list_project_tasks(project_id: int, db: Session = Depends(get_db)):
-    project = db.query(Project).filter(Project.project_id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    return db.query(Task).filter(Task.project_id == project_id).order_by(Task.task_number.desc()).all()
+def list_project_tasks(
+    project_id: int,
+    auth=Depends(require_project_member),
+    db: Session = Depends(get_db),
+):
+    return (
+        db.query(Task)
+        .filter(Task.project_id == project_id)
+        .order_by(Task.task_number.desc())
+        .all()
+    )
 
 
 @app.post("/projects/{project_id}/tasks", response_model=TaskOut, status_code=201)
-def create_task(project_id: int, task: TaskCreate, db: Session = Depends(get_db)):
-    project = db.query(Project).filter(Project.project_id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    last = db.query(Task).filter(Task.project_id == project_id).order_by(Task.task_number.desc()).first()
+def create_task(
+    project_id: int,
+    task: TaskCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    role = get_project_role(current_user, project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+    if role not in ("admin", "manager", "contractor", "subcontractor"):
+        raise HTTPException(status_code=403, detail="Not allowed to create tasks")
+
+    last = (
+        db.query(Task)
+        .filter(Task.project_id == project_id)
+        .order_by(Task.task_number.desc())
+        .first()
+    )
     next_number = (last.task_number + 1) if last else 1
     new_task = Task(
         project_id=project_id,
@@ -804,7 +1027,7 @@ def create_task(project_id: int, task: TaskCreate, db: Session = Depends(get_db)
         type=task.type,
         room_or_location=task.room_or_location,
         sheet_id=task.sheet_id,
-        created_by=task.created_by,
+        created_by=task.created_by or current_user.name,
         assigned_to=task.assigned_to,
         status="Open",
     )
@@ -819,25 +1042,65 @@ def update_task(
     task_id: int,
     status: Optional[str] = Form(None),
     assigned_to: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    if status is not None:
-        task.status = status
+
+    role = get_project_role(current_user, task.project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+
     if assigned_to is not None:
+        if role not in ("admin", "manager"):
+            raise HTTPException(
+                status_code=403, detail="Only admin/manager can assign tasks"
+            )
         task.assigned_to = assigned_to.strip() or None
+
+    if status is not None:
+        if status == "Closed":
+            if role not in ("admin", "manager", "reviewer"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only admin/manager/reviewer can close tasks",
+                )
+        elif status == "Ready for Review":
+            if role not in ("admin", "manager", "contractor", "subcontractor"):
+                raise HTTPException(
+                    status_code=403, detail="Not allowed to mark Ready for Review"
+                )
+        elif role not in (
+            "admin",
+            "manager",
+            "contractor",
+            "subcontractor",
+            "reviewer",
+        ):
+            raise HTTPException(status_code=403, detail="Not allowed to update status")
+        task.status = status
+
     db.commit()
     db.refresh(task)
     return task
 
 
 @app.delete("/tasks/{task_id}")
-def delete_task(task_id: int, db: Session = Depends(get_db)):
+def delete_task(
+    task_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    role = get_project_role(current_user, task.project_id, db)
+    if role not in ("admin", "manager"):
+        raise HTTPException(
+            status_code=403, detail="Only admin/manager can delete tasks"
+        )
     db.delete(task)
     db.commit()
     return {"status": "deleted"}
@@ -847,11 +1110,16 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
 async def upload_before_image(
     task_id: int,
     file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    role = get_project_role(current_user, task.project_id, db)
+    if role not in ("admin", "manager", "contractor", "subcontractor"):
+        raise HTTPException(status_code=403, detail="Not allowed to upload photos")
+
     filename = f"task_{task_id}_before_{file.filename}"
     save_path = os.path.join("uploads/evidence", filename)
     with open(save_path, "wb") as buffer:
@@ -866,11 +1134,16 @@ async def upload_before_image(
 async def upload_after_image(
     task_id: int,
     file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    role = get_project_role(current_user, task.project_id, db)
+    if role not in ("admin", "manager", "contractor", "subcontractor"):
+        raise HTTPException(status_code=403, detail="Not allowed to upload photos")
+
     filename = f"task_{task_id}_after_{file.filename}"
     save_path = os.path.join("uploads/evidence", filename)
     with open(save_path, "wb") as buffer:
@@ -882,11 +1155,17 @@ async def upload_after_image(
 
 
 @app.get("/projects/{project_id}/punchlist")
-def list_punchlist(project_id: int, db: Session = Depends(get_db)):
-    project = db.query(Project).filter(Project.project_id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    tasks = db.query(Task).filter(Task.project_id == project_id).order_by(Task.task_number.desc()).all()
+def list_punchlist(
+    project_id: int,
+    auth=Depends(require_project_member),
+    db: Session = Depends(get_db),
+):
+    tasks = (
+        db.query(Task)
+        .filter(Task.project_id == project_id)
+        .order_by(Task.task_number.desc())
+        .all()
+    )
     result = []
     for t in tasks:
         marker = db.query(Marker).filter(Marker.task_id == t.id).first()
@@ -896,20 +1175,22 @@ def list_punchlist(project_id: int, db: Session = Depends(get_db)):
             sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
             sheet_name = sheet.name if sheet else None
             page_number = marker.page_number
-        result.append({
-            "id": t.id,
-            "task_number": t.task_number,
-            "title": t.title,
-            "description": t.description,
-            "status": t.status,
-            "type": t.type,
-            "room_or_location": t.room_or_location,
-            "sheet_id": t.sheet_id,
-            "sheet_name": sheet_name,
-            "page_number": page_number,
-            "assigned_to": t.assigned_to,
-            "before_image": t.before_image,
-            "after_image": t.after_image,
-            "created_at": t.created_at,
-        })
+        result.append(
+            {
+                "id": t.id,
+                "task_number": t.task_number,
+                "title": t.title,
+                "description": t.description,
+                "status": t.status,
+                "type": t.type,
+                "room_or_location": t.room_or_location,
+                "sheet_id": t.sheet_id,
+                "sheet_name": sheet_name,
+                "page_number": page_number,
+                "assigned_to": t.assigned_to,
+                "before_image": t.before_image,
+                "after_image": t.after_image,
+                "created_at": t.created_at,
+            }
+        )
     return result
