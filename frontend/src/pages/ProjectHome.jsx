@@ -10,6 +10,7 @@ export default function ProjectHome() {
   const [project, setProject] = useState(null);
   const [sheets, setSheets] = useState([]);
   const [tasks, setTasks] = useState([]);
+  const [assignees, setAssignees] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -35,6 +36,7 @@ export default function ProjectHome() {
   const [newTaskDescription, setNewTaskDescription] = useState("");
   const [newTaskType, setNewTaskType] = useState("");
   const [newTaskRoom, setNewTaskRoom] = useState("");
+  const [newTaskAssignedTo, setNewTaskAssignedTo] = useState("");
 
   const [inviteRole, setInviteRole] = useState("contractor");
   const [inviteLink, setInviteLink] = useState("");
@@ -43,6 +45,43 @@ export default function ProjectHome() {
 
   const [projectRole, setProjectRole] = useState(null);
   const globalRole = localStorage.getItem("role");
+
+  function loadTasks() {
+    setTasksLoading(true);
+    setTasksError("");
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/punchlist`, {
+      headers: authHeaders(),
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error("Failed to load punch list");
+        return response.json();
+      })
+      .then((data) => setTasks(data))
+      .catch((err) => {
+        console.error(err);
+        setTasksError("Unable to load punch list.");
+      })
+      .finally(() => setTasksLoading(false));
+  }
+
+  function loadMembers() {
+    if (!can(projectRole, "invite")) return;
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/members`, {
+      headers: authHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : []))
+      .then(setMembers)
+      .catch(console.error);
+  }
+
+  function loadAssignees() {
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/assignees`, {
+      headers: authHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setAssignees)
+      .catch(() => setAssignees([]));
+  }
 
   useEffect(() => {
     setLoading(true);
@@ -94,34 +133,12 @@ export default function ProjectHome() {
   }, [projectId]);
 
   useEffect(() => {
-    setTasks([]);
-    setTasksLoading(true);
-    setTasksError("");
-
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/punchlist`, {
-      headers: authHeaders(),
-    })
-      .then((response) => {
-        if (!response.ok) throw new Error("Failed to load punch list");
-        return response.json();
-      })
-      .then((data) => setTasks(data))
-      .catch((err) => {
-        console.error(err);
-        setTasksError("Unable to load punch list.");
-      })
-      .finally(() => setTasksLoading(false));
+    loadTasks();
+    loadAssignees();
   }, [projectId]);
 
   useEffect(() => {
-    if (can(projectRole, "invite")) {
-      fetch(`http://127.0.0.1:8000/projects/${projectId}/members`, {
-        headers: authHeaders(),
-      })
-        .then((res) => (res.ok ? res.json() : []))
-        .then(setMembers)
-        .catch(console.error);
-    }
+    loadMembers();
   }, [projectId, projectRole]);
 
   const openSheet = (sheetId) => {
@@ -217,20 +234,18 @@ export default function ProjectHome() {
             description: newTaskDescription || null,
             type: newTaskType || null,
             room_or_location: newTaskRoom || null,
+            assigned_to: newTaskAssignedTo || null,
           }),
         }
       );
       if (res.ok) {
-        const created = await res.json();
-        setTasks([
-          { ...created, sheet_name: null, page_number: null },
-          ...tasks,
-        ]);
         setNewTaskTitle("");
         setNewTaskDescription("");
         setNewTaskType("");
         setNewTaskRoom("");
+        setNewTaskAssignedTo("");
         setShowTaskModal(false);
+        loadTasks();
       } else {
         const err = await res.json().catch(() => ({}));
         alert(err.detail || "Failed to create task");
@@ -238,6 +253,22 @@ export default function ProjectHome() {
     } catch (err) {
       console.error(err);
       alert("Error creating task");
+    }
+  };
+
+  const updateTaskStatus = async (taskId, status) => {
+    const formData = new FormData();
+    formData.append("status", status);
+    const res = await fetch(`http://127.0.0.1:8000/tasks/${taskId}`, {
+      method: "PATCH",
+      headers: authHeaders(),
+      body: formData,
+    });
+    if (res.ok) {
+      loadTasks();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || "Failed to update status");
     }
   };
 
@@ -270,6 +301,20 @@ export default function ProjectHome() {
   const copyInviteLink = () => {
     navigator.clipboard.writeText(inviteLink);
     alert("Link copied!");
+  };
+
+  const handleRemoveMember = async (userId) => {
+    if (!window.confirm("Remove this member from the project?")) return;
+    const res = await fetch(
+      `http://127.0.0.1:8000/projects/${projectId}/members/${userId}`,
+      { method: "DELETE", headers: authHeaders() }
+    );
+    if (res.ok) {
+      loadMembers();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || "Failed to remove member");
+    }
   };
 
   const handleDownloadReport = () => {
@@ -503,7 +548,9 @@ export default function ProjectHome() {
                 <h1>Drawing Sheets</h1>
                 <p>Drawings for {project.project_name}</p>
                 {can(projectRole, "uploadSheet") && (
-                  <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
+                  <div
+                    style={{ marginTop: "12px", display: "flex", gap: "8px" }}
+                  >
                     <button
                       type="button"
                       className="btn-primary"
@@ -557,7 +604,9 @@ export default function ProjectHome() {
               <div className="project-home-heading">
                 <h1>Punch List</h1>
                 <p>Tasks for {project.project_name}</p>
-                <div style={{ marginTop: "12px", display: "flex", gap: "8px" }}>
+                <div
+                  style={{ marginTop: "12px", display: "flex", gap: "8px" }}
+                >
                   {can(projectRole, "createTask") && (
                     <button
                       type="button"
@@ -588,27 +637,86 @@ export default function ProjectHome() {
                 ) : (
                   <div className="project-home-sheet-list">
                     {tasks.map((t) => (
-                      <button
-                        type="button"
+                      <div
                         key={t.id}
                         className="project-home-sheet"
-                        onClick={() => t.sheet_id && openSheet(t.sheet_id)}
-                        disabled={!t.sheet_id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "12px",
+                          cursor: "default",
+                        }}
                       >
-                        <span>
+                        <button
+                          type="button"
+                          onClick={() => t.sheet_id && openSheet(t.sheet_id)}
+                          disabled={!t.sheet_id}
+                          style={{
+                            background: "none",
+                            border: "none",
+                            textAlign: "left",
+                            flex: 1,
+                            cursor: t.sheet_id ? "pointer" : "default",
+                            padding: 0,
+                          }}
+                        >
                           <strong>
                             #{t.task_number} {t.title}
                           </strong>
-                          <small>
+                          <small style={{ display: "block" }}>
                             {t.status}
+                            {t.assigned_to && ` · Assigned: ${t.assigned_to}`}
                             {t.sheet_name && ` · ${t.sheet_name}`}
                             {t.page_number && ` · Page ${t.page_number}`}
                             {t.room_or_location && ` · ${t.room_or_location}`}
-                            {t.assigned_to && ` · ${t.assigned_to}`}
+                            {t.status === "Closed" && t.closed_by && (
+                              <>
+                                {" "}
+                                · Closed by {t.closed_by}
+                                {t.closed_at
+                                  ? ` (${new Date(
+                                      t.closed_at
+                                    ).toLocaleString()})`
+                                  : ""}
+                              </>
+                            )}
                           </small>
-                        </span>
-                        {t.sheet_id && <span aria-hidden="true">→</span>}
-                      </button>
+                        </button>
+                        <div
+                          style={{
+                            display: "flex",
+                            gap: "6px",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {can(projectRole, "readyForReview") &&
+                            t.status !== "Closed" &&
+                            t.status !== "Ready for Review" && (
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() =>
+                                  updateTaskStatus(t.id, "Ready for Review")
+                                }
+                              >
+                                Ready for Review
+                              </button>
+                            )}
+                          {can(projectRole, "closeTask") &&
+                            t.status !== "Closed" && (
+                              <button
+                                type="button"
+                                className="btn-primary"
+                                onClick={() =>
+                                  updateTaskStatus(t.id, "Closed")
+                                }
+                              >
+                                Close
+                              </button>
+                            )}
+                        </div>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -659,7 +767,11 @@ export default function ProjectHome() {
 
                 {inviteLink && (
                   <div
-                    style={{ display: "flex", gap: "8px", marginBottom: "20px" }}
+                    style={{
+                      display: "flex",
+                      gap: "8px",
+                      marginBottom: "20px",
+                    }}
                   >
                     <input
                       value={inviteLink}
@@ -683,14 +795,21 @@ export default function ProjectHome() {
 
                 <h3>Current Members</h3>
                 {members.length === 0 ? (
-                  <p>No members yet. Generate an invite link to add members.</p>
+                  <p>
+                    No members yet. Generate an invite link to add members.
+                  </p>
                 ) : (
                   <div className="project-home-sheet-list">
                     {members.map((m) => (
                       <div
                         key={m.id}
                         className="project-home-sheet"
-                        style={{ cursor: "default" }}
+                        style={{
+                          cursor: "default",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                        }}
                       >
                         <span>
                           <strong>{m.name}</strong>
@@ -698,6 +817,15 @@ export default function ProjectHome() {
                             {m.email} · {m.role}
                           </small>
                         </span>
+                        {can(projectRole, "removeMember") && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => handleRemoveMember(m.user_id)}
+                          >
+                            Remove
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -709,7 +837,10 @@ export default function ProjectHome() {
       </div>
 
       {showSheetModal && (
-        <div className="modal-overlay" onClick={() => setShowSheetModal(false)}>
+        <div
+          className="modal-overlay"
+          onClick={() => setShowSheetModal(false)}
+        >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Create Sheet for this Project</h3>
             <input
@@ -727,7 +858,11 @@ export default function ProjectHome() {
               style={{ width: "100%", marginBottom: "16px" }}
             />
             <div
-              style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
+              style={{
+                display: "flex",
+                gap: "10px",
+                justifyContent: "flex-end",
+              }}
             >
               <button
                 className="btn-secondary"
@@ -776,7 +911,9 @@ export default function ProjectHome() {
                     onClick={() => handleAssignSheet(sheet.id)}
                   >
                     {sheet.name}{" "}
-                    <small style={{ color: "#64748b" }}>({sheet.status})</small>
+                    <small style={{ color: "#64748b" }}>
+                      ({sheet.status})
+                    </small>
                   </button>
                 ))}
               </div>
@@ -794,7 +931,10 @@ export default function ProjectHome() {
       )}
 
       {showTaskModal && (
-        <div className="modal-overlay" onClick={() => setShowTaskModal(false)}>
+        <div
+          className="modal-overlay"
+          onClick={() => setShowTaskModal(false)}
+        >
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Create Task</h3>
             <input
@@ -824,10 +964,29 @@ export default function ProjectHome() {
               placeholder="Room/Location (optional)"
               value={newTaskRoom}
               onChange={(e) => setNewTaskRoom(e.target.value)}
-              style={{ width: "100%", marginBottom: "16px" }}
+              style={{ width: "100%", marginBottom: "12px" }}
             />
+            <label style={{ display: "block", marginBottom: "16px" }}>
+              Assign to (contractor / subcontractor)
+              <select
+                value={newTaskAssignedTo}
+                onChange={(e) => setNewTaskAssignedTo(e.target.value)}
+                style={{ width: "100%", marginTop: "6px" }}
+              >
+                <option value="">Unassigned</option>
+                {assignees.map((a) => (
+                  <option key={a.user_id} value={a.name}>
+                    {a.name} ({a.role})
+                  </option>
+                ))}
+              </select>
+            </label>
             <div
-              style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
+              style={{
+                display: "flex",
+                gap: "10px",
+                justifyContent: "flex-end",
+              }}
             >
               <button
                 className="btn-secondary"

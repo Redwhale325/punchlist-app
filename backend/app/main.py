@@ -113,7 +113,6 @@ def require_admin(current_user: User = Depends(get_current_user)):
     return current_user
 
 
-# ---------- Project membership / role helpers ----------
 def get_project_role(user: User, project_id: int, db: Session) -> Optional[str]:
     if user.role == "admin":
         return "admin"
@@ -240,7 +239,6 @@ def create_invite(
 
     code = secrets.token_urlsafe(8)
     invite_codes[code] = {"project_id": project_id, "role": data.role}
-
     return {
         "invite_code": code,
         "invite_link": f"http://localhost:5173/join/{code}",
@@ -288,7 +286,6 @@ def join_project(
     db.add(member)
     db.commit()
     del invite_codes[code]
-
     return {"message": "Joined project", "project_id": project_id, "role": role}
 
 
@@ -316,6 +313,64 @@ def list_members(
             }
         )
     return result
+
+
+@app.get("/projects/{project_id}/assignees")
+def list_assignees(
+    project_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    role = get_project_role(current_user, project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+
+    members = (
+        db.query(ProjectMember)
+        .filter(ProjectMember.project_id == project_id)
+        .filter(ProjectMember.role.in_(["contractor", "subcontractor", "manager"]))
+        .all()
+    )
+    result = []
+    for m in members:
+        user = db.query(User).filter(User.user_id == m.user_id).first()
+        if user:
+            result.append(
+                {
+                    "user_id": user.user_id,
+                    "name": user.name,
+                    "email": user.email,
+                    "role": m.role,
+                }
+            )
+    return result
+
+
+@app.delete("/projects/{project_id}/members/{user_id}")
+def remove_member(
+    project_id: int,
+    user_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    role = get_project_role(current_user, project_id, db)
+    if role not in ("admin", "manager"):
+        raise HTTPException(status_code=403, detail="Only admin/manager can remove members")
+
+    member = (
+        db.query(ProjectMember)
+        .filter(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        )
+        .first()
+    )
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found")
+
+    db.delete(member)
+    db.commit()
+    return {"ok": True, "message": "Member removed"}
 
 
 # ---------- Projects ----------
@@ -353,6 +408,15 @@ def create_project(
     db.add(new_project)
     db.commit()
     db.refresh(new_project)
+
+    member = ProjectMember(
+        project_id=new_project.project_id,
+        user_id=admin.user_id,
+        role="manager",
+    )
+    db.add(member)
+    db.commit()
+
     return {
         "project_id": new_project.project_id,
         "project_name": new_project.project_name,
@@ -447,48 +511,35 @@ def generate_report(
 
     query = db.query(Task).filter(Task.project_id == project_id)
 
-    status_label = "All"
     if status and status.lower() not in ("all", ""):
         s = status.lower()
         if s == "open":
             query = query.filter(Task.status != "Closed")
-            status_label = "Open (not completed)"
         elif s in ("completed", "closed"):
             query = query.filter(Task.status == "Closed")
-            status_label = "Completed"
         else:
             query = query.filter(Task.status == status)
-            status_label = status
 
-    type_label = "All"
     if type and type.strip() and type.lower() != "all":
         query = query.filter(Task.type.ilike(f"%{type.strip()}%"))
-        type_label = type.strip()
 
-    assigned_label = "All"
     if assigned_to and assigned_to.strip() and assigned_to.lower() != "all":
         query = query.filter(Task.assigned_to.ilike(f"%{assigned_to.strip()}%"))
-        assigned_label = assigned_to.strip()
 
-    photos_label = "All"
     if photos and photos.lower() not in ("all", ""):
         p = photos.lower()
         if p == "before":
             query = query.filter(Task.before_image.isnot(None))
-            photos_label = "Has before photo"
         elif p == "after":
             query = query.filter(Task.after_image.isnot(None))
-            photos_label = "Has after photo"
         elif p == "both":
             query = query.filter(
                 Task.before_image.isnot(None), Task.after_image.isnot(None)
             )
-            photos_label = "Has both photos"
         elif p == "none":
             query = query.filter(
                 Task.before_image.is_(None), Task.after_image.is_(None)
             )
-            photos_label = "No photos"
 
     tasks = query.order_by(Task.task_number.asc()).all()
 
@@ -505,36 +556,8 @@ def generate_report(
         height - 1.6 * inch,
         f"Task Report — {datetime.now().strftime('%b %d, %Y')}",
     )
-
-    y = height - 2.2 * inch
-    c.setFont("Helvetica-Bold", 11)
-    c.drawString(1 * inch, y, "Filters Applied")
     c.setFont("Helvetica", 10)
-    y -= 0.25 * inch
-    c.drawString(1 * inch, y, f"Status: {status_label}")
-    y -= 0.22 * inch
-    c.drawString(1 * inch, y, f"Type: {type_label}")
-    y -= 0.22 * inch
-    c.drawString(1 * inch, y, f"Assigned to: {assigned_label}")
-    y -= 0.22 * inch
-    c.drawString(1 * inch, y, f"Photos: {photos_label}")
-    y -= 0.22 * inch
-    c.drawString(1 * inch, y, f"Tasks: {len(tasks)}")
-
-    y -= 0.45 * inch
-    c.setFont("Helvetica-Bold", 11)
-    c.drawString(1 * inch, y, "Contents")
-    c.setFont("Helvetica", 10)
-    if not tasks:
-        y -= 0.25 * inch
-        c.drawString(1 * inch, y, "No tasks match these filters.")
-    else:
-        for t in tasks[:25]:
-            y -= 0.22 * inch
-            if y < 1 * inch:
-                break
-            c.drawString(1 * inch, y, f"#{t.task_number}  {t.title or 'Untitled'}")
-
+    c.drawString(1 * inch, height - 2.0 * inch, f"Tasks: {len(tasks)}")
     c.showPage()
 
     for t in tasks:
@@ -542,153 +565,28 @@ def generate_report(
         c.drawString(
             0.5 * inch, height - 0.7 * inch, f"#{t.task_number} {t.title or 'Untitled'}"
         )
-
         y = height - 1.2 * inch
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(0.5 * inch, y, "STATUS")
-        c.setFont("Helvetica", 10)
-        c.drawString(0.5 * inch, y - 0.2 * inch, t.status or "Open")
-
-        y -= 0.55 * inch
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(0.5 * inch, y, "TYPE")
-        c.setFont("Helvetica", 10)
-        c.drawString(0.5 * inch, y - 0.2 * inch, t.type or "")
-
-        y -= 0.55 * inch
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(0.5 * inch, y, "ASSIGNED TO")
-        c.setFont("Helvetica", 10)
-        c.drawString(0.5 * inch, y - 0.2 * inch, t.assigned_to or "Unassigned")
-
-        y -= 0.55 * inch
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(0.5 * inch, y, "DESCRIPTION")
-        c.setFont("Helvetica", 10)
-        desc = (t.description or "")[:80]
-        c.drawString(0.5 * inch, y - 0.2 * inch, desc)
-
-        y -= 0.55 * inch
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(0.5 * inch, y, "LOCATION")
-        c.setFont("Helvetica", 10)
-        c.drawString(0.5 * inch, y - 0.2 * inch, t.room_or_location or "")
-
-        y -= 0.55 * inch
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(0.5 * inch, y, "CREATED")
-        c.setFont("Helvetica", 10)
-        created = t.created_at.strftime("%b %d, %Y") if t.created_at else ""
-        c.drawString(0.5 * inch, y - 0.2 * inch, created)
-
-        marker = db.query(Marker).filter(Marker.task_id == t.id).first()
-        sheet_image_path = None
-
-        if marker:
-            sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
-            if sheet and sheet.pdf_path:
-                pdf_full_path = os.path.join(".", sheet.pdf_path.lstrip("/"))
-                if os.path.exists(pdf_full_path):
-                    try:
-                        images = convert_from_path(
-                            pdf_full_path,
-                            first_page=marker.page_number,
-                            last_page=marker.page_number,
-                            dpi=100,
-                        )
-                        if images:
-                            img = images[0]
-                            img_w, img_h = img.size
-                            cx = int(marker.x_norm * img_w)
-                            cy = int(marker.y_norm * img_h)
-                            crop_size = 400
-                            left = max(0, cx - crop_size // 2)
-                            top = max(0, cy - crop_size // 2)
-                            right = min(img_w, left + crop_size)
-                            bottom = min(img_h, top + crop_size)
-                            cropped = img.crop((left, top, right, bottom))
-
-                            draw = ImageDraw.Draw(cropped)
-                            pin_x = cx - left
-                            pin_y = cy - top
-                            r = 12
-                            draw.ellipse(
-                                [pin_x - r, pin_y - r, pin_x + r, pin_y + r],
-                                fill="orange",
-                                outline="white",
-                                width=3,
-                            )
-
-                            tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
-                            cropped.save(tmp.name, "PNG")
-                            sheet_image_path = tmp.name
-                    except Exception as e:
-                        print(f"Image error: {e}")
-
-        if sheet_image_path and os.path.exists(sheet_image_path):
-            c.drawImage(
-                sheet_image_path,
-                4.5 * inch,
-                height - 3 * inch,
-                width=3 * inch,
-                height=2 * inch,
-                preserveAspectRatio=True,
-            )
-            os.unlink(sheet_image_path)
-        else:
-            c.rect(4.5 * inch, height - 3 * inch, 3 * inch, 2 * inch)
-            c.setFont("Helvetica", 9)
-            c.drawCentredString(6 * inch, height - 2.1 * inch, "No sheet image")
-
-        before_path = (
-            os.path.join(".", t.before_image.lstrip("/")) if t.before_image else None
-        )
-        if before_path and os.path.exists(before_path):
-            try:
-                c.drawImage(
-                    before_path,
-                    4.5 * inch,
-                    height - 5.5 * inch,
-                    width=3 * inch,
-                    height=2 * inch,
-                    preserveAspectRatio=True,
-                )
-            except Exception:
-                c.rect(4.5 * inch, height - 5.5 * inch, 3 * inch, 2 * inch)
-                c.setFont("Helvetica", 9)
-                c.drawCentredString(6 * inch, height - 4.6 * inch, "Before photo")
-        else:
-            c.rect(4.5 * inch, height - 5.5 * inch, 3 * inch, 2 * inch)
-            c.setFont("Helvetica", 9)
-            c.drawCentredString(6 * inch, height - 4.6 * inch, "Before photo")
-
-        after_path = (
-            os.path.join(".", t.after_image.lstrip("/")) if t.after_image else None
-        )
-        if after_path and os.path.exists(after_path):
-            try:
-                c.drawImage(
-                    after_path,
-                    4.5 * inch,
-                    height - 8 * inch,
-                    width=3 * inch,
-                    height=2 * inch,
-                    preserveAspectRatio=True,
-                )
-            except Exception:
-                c.rect(4.5 * inch, height - 8 * inch, 3 * inch, 2 * inch)
-                c.setFont("Helvetica", 9)
-                c.drawCentredString(6 * inch, height - 7.1 * inch, "After photo")
-        else:
-            c.rect(4.5 * inch, height - 8 * inch, 3 * inch, 2 * inch)
-            c.setFont("Helvetica", 9)
-            c.drawCentredString(6 * inch, height - 7.1 * inch, "After photo")
-
+        lines = [
+            ("STATUS", t.status or "Open"),
+            ("TYPE", t.type or ""),
+            ("ASSIGNED TO", t.assigned_to or "Unassigned"),
+            ("DESCRIPTION", (t.description or "")[:80]),
+            ("LOCATION", t.room_or_location or ""),
+            (
+                "CLOSED BY",
+                f"{t.closed_by or '—'} {t.closed_at.strftime('%b %d, %Y') if t.closed_at else ''}".strip(),
+            ),
+        ]
+        for label, val in lines:
+            c.setFont("Helvetica-Bold", 10)
+            c.drawString(0.5 * inch, y, label)
+            c.setFont("Helvetica", 10)
+            c.drawString(0.5 * inch, y - 0.2 * inch, val)
+            y -= 0.55 * inch
         c.showPage()
 
     c.save()
     buffer.seek(0)
-
     return StreamingResponse(
         buffer,
         media_type="application/pdf",
@@ -979,6 +877,8 @@ class TaskOut(BaseModel):
     assigned_to: Optional[str] = None
     before_image: Optional[str] = None
     after_image: Optional[str] = None
+    closed_by: Optional[str] = None
+    closed_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
 
     class Config:
@@ -1037,6 +937,21 @@ def create_task(
     return new_task
 
 
+@app.get("/tasks/{task_id}", response_model=TaskOut)
+def get_task(
+    task_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    role = get_project_role(current_user, task.project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+    return task
+
+
 @app.patch("/tasks/{task_id}")
 def update_task(
     task_id: int,
@@ -1067,24 +982,42 @@ def update_task(
                     status_code=403,
                     detail="Only admin/manager/reviewer can close tasks",
                 )
+            task.status = "Closed"
+            task.closed_by = current_user.name
+            task.closed_at = datetime.utcnow()
         elif status == "Ready for Review":
             if role not in ("admin", "manager", "contractor", "subcontractor"):
                 raise HTTPException(
                     status_code=403, detail="Not allowed to mark Ready for Review"
                 )
-        elif role not in (
-            "admin",
-            "manager",
-            "contractor",
-            "subcontractor",
-            "reviewer",
-        ):
-            raise HTTPException(status_code=403, detail="Not allowed to update status")
-        task.status = status
+            task.status = status
+            task.closed_by = None
+            task.closed_at = None
+        else:
+            if role not in (
+                "admin",
+                "manager",
+                "contractor",
+                "subcontractor",
+                "reviewer",
+            ):
+                raise HTTPException(
+                    status_code=403, detail="Not allowed to update status"
+                )
+            task.status = status
+            if status != "Closed":
+                task.closed_by = None
+                task.closed_at = None
 
     db.commit()
     db.refresh(task)
-    return task
+    return {
+        "id": task.id,
+        "status": task.status,
+        "assigned_to": task.assigned_to,
+        "closed_by": task.closed_by,
+        "closed_at": task.closed_at,
+    }
 
 
 @app.delete("/tasks/{task_id}")
@@ -1101,6 +1034,9 @@ def delete_task(
         raise HTTPException(
             status_code=403, detail="Only admin/manager can delete tasks"
         )
+    markers = db.query(Marker).filter(Marker.task_id == task_id).all()
+    for m in markers:
+        db.delete(m)
     db.delete(task)
     db.commit()
     return {"status": "deleted"}
@@ -1190,6 +1126,8 @@ def list_punchlist(
                 "assigned_to": t.assigned_to,
                 "before_image": t.before_image,
                 "after_image": t.after_image,
+                "closed_by": t.closed_by,
+                "closed_at": t.closed_at,
                 "created_at": t.created_at,
             }
         )

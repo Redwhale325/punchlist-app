@@ -316,9 +316,7 @@ export default function SheetDetail() {
     if (filterAssigned.trim()) params.set("assigned_to", filterAssigned.trim());
     if (filterPhotos && filterPhotos !== "all") params.set("photos", filterPhotos);
 
-    const token = localStorage.getItem("token");
     const qs = params.toString();
-    // window.open cannot set Authorization header; use fetch + blob instead
     const url = `http://127.0.0.1:8000/projects/${pid}/report${qs ? `?${qs}` : ""}`;
 
     fetch(url, { headers: authHeaders() })
@@ -698,7 +696,6 @@ export default function SheetDetail() {
               </>
             )}
 
-            {/* read-only photo view for reviewers */}
             {!can(projectRole, "uploadPhoto") && (
               <>
                 {selectedTask.before_image && (
