@@ -1,23 +1,49 @@
-export function authHeaders(json = false) {
-  const token = localStorage.getItem("token");
-  const h = {};
-  if (token) h.Authorization = `Bearer ${token}`;
-  if (json) h["Content-Type"] = "application/json";
-  return h;
+export function getToken() {
+  return localStorage.getItem("token");
 }
 
-export function can(role, action) {
-  if (!role) return false;
+export function getUserName() {
+  return localStorage.getItem("userName") || "";
+}
+
+export function getGlobalRole() {
+  return (localStorage.getItem("role") || "").toLowerCase();
+}
+
+export function authHeaders(json = false) {
+  const token = getToken();
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (json) headers["Content-Type"] = "application/json";
+  return headers;
+}
+
+export function can(projectRole, action) {
+  const r = (projectRole || "").toLowerCase();
+  if (!r) return false;
+  if (r === "admin") return true;
+
   const map = {
-    uploadSheet: ["admin", "manager"],
-    placeMarker: ["admin", "manager", "contractor", "subcontractor"],
-    createTask: ["admin", "manager", "contractor", "subcontractor"],
-    assign: ["admin", "manager"],
-    uploadPhoto: ["admin", "manager", "contractor", "subcontractor"],
-    readyForReview: ["admin", "manager", "contractor", "subcontractor"],
-    closeTask: ["admin", "manager", "reviewer"],
-    deleteTask: ["admin", "manager"],
-    invite: ["admin", "manager"],
+    invite: ["manager"],
+    removeMember: ["manager"],
+    uploadSheet: ["manager"],
+    assignSheet: ["manager"],
+    createTask: ["manager", "contractor", "subcontractor"],
+    placeMarker: ["manager", "contractor", "subcontractor"],
+    uploadPhoto: ["manager", "contractor", "subcontractor"],
+    readyForReview: ["manager", "contractor", "subcontractor"],
+    closeTask: ["manager", "reviewer"],
+    assign: ["manager"],
+    deleteTask: ["manager"],
+    deleteMarker: ["manager"],
+    viewReport: ["manager", "reviewer", "contractor", "subcontractor"],
   };
-  return (map[action] || []).includes(role);
+
+  return (map[action] || []).includes(r);
+}
+
+export function clearAuth() {
+  localStorage.removeItem("token");
+  localStorage.removeItem("userName");
+  localStorage.removeItem("role");
 }
