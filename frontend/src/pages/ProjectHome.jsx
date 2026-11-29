@@ -46,12 +46,28 @@ export default function ProjectHome() {
   const [projectRole, setProjectRole] = useState(null);
   const globalRole = localStorage.getItem("role");
 
+  // Punch list filters
+  const [filterStatus, setFilterStatus] = useState("all");
+  const [filterType, setFilterType] = useState("");
+  const [filterAssigned, setFilterAssigned] = useState("all");
+  const [filterQ, setFilterQ] = useState("");
+
   function loadTasks() {
     setTasksLoading(true);
     setTasksError("");
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/punchlist`, {
-      headers: authHeaders(),
-    })
+    const params = new URLSearchParams();
+    if (filterStatus && filterStatus !== "all") params.set("status", filterStatus);
+    if (filterType.trim()) params.set("type", filterType.trim());
+    if (filterAssigned && filterAssigned !== "all") {
+      params.set("assigned_to", filterAssigned);
+    }
+    if (filterQ.trim()) params.set("q", filterQ.trim());
+    const qs = params.toString();
+
+    fetch(
+      `http://127.0.0.1:8000/projects/${projectId}/punchlist${qs ? `?${qs}` : ""}`,
+      { headers: authHeaders() }
+    )
       .then((response) => {
         if (!response.ok) throw new Error("Failed to load punch list");
         return response.json();
@@ -134,6 +150,9 @@ export default function ProjectHome() {
 
   useEffect(() => {
     loadTasks();
+  }, [projectId, filterStatus, filterType, filterAssigned, filterQ]);
+
+  useEffect(() => {
     loadAssignees();
   }, [projectId]);
 
@@ -311,6 +330,7 @@ export default function ProjectHome() {
     );
     if (res.ok) {
       loadMembers();
+      loadAssignees();
     } else {
       const err = await res.json().catch(() => ({}));
       alert(err.detail || "Failed to remove member");
@@ -499,7 +519,7 @@ export default function ProjectHome() {
                   <h2>
                     {tasksLoading || tasksError
                       ? "—"
-                      : tasks.filter((t) => t.status === "Open").length}
+                      : tasks.filter((t) => t.status !== "Closed").length}
                   </h2>
                 </div>
               </div>
@@ -626,13 +646,63 @@ export default function ProjectHome() {
                 </div>
               </div>
               <section className="project-home-content-card">
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: "8px",
+                    marginBottom: "16px",
+                    alignItems: "center",
+                  }}
+                >
+                  <select
+                    value={filterStatus}
+                    onChange={(e) => setFilterStatus(e.target.value)}
+                    style={{ padding: "8px", borderRadius: "6px" }}
+                  >
+                    <option value="all">All statuses</option>
+                    <option value="Open">Open</option>
+                    <option value="Ready for Review">Ready for Review</option>
+                    <option value="Closed">Closed</option>
+                  </select>
+                  <input
+                    placeholder="Type"
+                    value={filterType}
+                    onChange={(e) => setFilterType(e.target.value)}
+                    style={{ width: 120, padding: "8px", borderRadius: "6px" }}
+                  />
+                  <select
+                    value={filterAssigned}
+                    onChange={(e) => setFilterAssigned(e.target.value)}
+                    style={{ padding: "8px", borderRadius: "6px" }}
+                  >
+                    <option value="all">All assignees</option>
+                    {assignees.map((a) => (
+                      <option key={a.user_id} value={a.name}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    placeholder="Search title / location..."
+                    value={filterQ}
+                    onChange={(e) => setFilterQ(e.target.value)}
+                    style={{
+                      flex: 1,
+                      minWidth: 140,
+                      padding: "8px",
+                      borderRadius: "6px",
+                    }}
+                  />
+                </div>
+
                 {tasksLoading ? (
                   <p>Loading punch list...</p>
                 ) : tasksError ? (
                   <p role="alert">{tasksError}</p>
                 ) : tasks.length === 0 ? (
                   <p>
-                    No tasks yet. Create a task or place a marker on a drawing.
+                    No tasks match. Create a task or place a marker on a drawing.
                   </p>
                 ) : (
                   <div className="project-home-sheet-list">

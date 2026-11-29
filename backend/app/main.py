@@ -2,9 +2,8 @@ import os
 import shutil
 import secrets
 import io
-import tempfile
-from datetime import datetime, date
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Header
+from datetime import datetime, date, timedelta
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import StreamingResponse
@@ -12,6 +11,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from passlib.context import CryptContext
+from jose import jwt, JWTError
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import inch
@@ -25,6 +25,7 @@ from app.models.project import Project
 from app.models.task import Task
 from app.models.user import User
 from app.models.project_member import ProjectMember
+from app.models.comment import Comment
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI()
@@ -47,6 +48,19 @@ app.add_middleware(
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 invite_codes = {}
+
+SECRET_KEY = os.getenv("SECRET_KEY", "punchlist-dev-secret-change-in-production")
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_HOURS = 24
+
+
+def create_access_token(user_id: int) -> str:
+    expire = datetime.utcnow() + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    return jwt.encode(
+        {"sub": str(user_id), "exp": expire},
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
 
 
 # ---------- Auth ----------
@@ -83,8 +97,10 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == data.email).first()
     if not user or not pwd_context.verify(data.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    token = create_access_token(user.user_id)
     return {
-        "access_token": str(user.user_id),
+        "access_token": token,
+        "token_type": "bearer",
         "user_id": user.user_id,
         "name": user.name,
         "role": user.role,
@@ -98,9 +114,10 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Not authenticated")
     token = authorization.split(" ")[1]
     try:
-        user_id = int(token)
-    except ValueError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id = int(payload.get("sub"))
+    except (JWTError, ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
     user = db.query(User).filter(User.user_id == user_id).first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
@@ -426,37 +443,23 @@ def create_project(
 @app.get("/projects")
 def list_projects(
     db: Session = Depends(get_db),
-    authorization: str = Header(None),
+    current_user: User = Depends(get_current_user),
 ):
-    is_admin = False
-    user_id = None
-    if authorization and authorization.startswith("Bearer "):
-        try:
-            user_id = int(authorization.split(" ")[1])
-            user = db.query(User).filter(User.user_id == user_id).first()
-            if user and user.role == "admin":
-                is_admin = True
-        except ValueError:
-            pass
-
-    if is_admin:
+    if current_user.role == "admin":
         projects = db.query(Project).order_by(Project.project_id.desc()).all()
     else:
-        if user_id:
-            member_projects = (
-                db.query(ProjectMember.project_id)
-                .filter(ProjectMember.user_id == user_id)
-                .all()
-            )
-            project_ids = [m.project_id for m in member_projects]
-            projects = (
-                db.query(Project)
-                .filter(Project.project_id.in_(project_ids))
-                .order_by(Project.project_id.desc())
-                .all()
-            )
-        else:
-            projects = []
+        member_projects = (
+            db.query(ProjectMember.project_id)
+            .filter(ProjectMember.user_id == current_user.user_id)
+            .all()
+        )
+        project_ids = [m.project_id for m in member_projects]
+        projects = (
+            db.query(Project)
+            .filter(Project.project_id.in_(project_ids))
+            .order_by(Project.project_id.desc())
+            .all()
+        )
 
     return [
         {
@@ -731,6 +734,71 @@ def get_sheet(
         if role is None:
             raise HTTPException(status_code=403, detail="Not a member of this project")
     return sheet
+
+
+# ---------- Export marked-up drawing ----------
+@app.get("/sheets/{sheet_id}/export-markup")
+def export_marked_drawing(
+    sheet_id: int,
+    page: int = Query(1, ge=1),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
+    if not sheet:
+        raise HTTPException(status_code=404, detail="Sheet not found")
+    if sheet.project_id is not None:
+        role = get_project_role(current_user, sheet.project_id, db)
+        if role is None:
+            raise HTTPException(status_code=403, detail="Not a member of this project")
+    if not sheet.pdf_path:
+        raise HTTPException(status_code=400, detail="Sheet has no PDF")
+
+    rel = sheet.pdf_path.lstrip("/")
+    pdf_file = rel if os.path.isfile(rel) else os.path.join("uploads", os.path.basename(rel))
+    if not os.path.isfile(pdf_file):
+        raise HTTPException(status_code=404, detail="PDF file missing on server")
+
+    try:
+        images = convert_from_path(pdf_file, first_page=page, last_page=page, dpi=150)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to render PDF: {e}")
+
+    if not images:
+        raise HTTPException(status_code=404, detail="Page not found in PDF")
+
+    img = images[0].convert("RGBA")
+    draw = ImageDraw.Draw(img)
+    w, h = img.size
+
+    markers = (
+        db.query(Marker)
+        .filter(Marker.sheet_id == sheet_id, Marker.page_number == page)
+        .all()
+    )
+
+    for m in markers:
+        x = m.x_norm * w
+        y = m.y_norm * h
+        r = max(12, int(min(w, h) * 0.012))
+        draw.ellipse([x - r, y - r, x + r, y + r], outline=(220, 38, 38, 255), width=3)
+        label = m.label or ""
+        if m.task_id:
+            task = db.query(Task).filter(Task.id == m.task_id).first()
+            if task:
+                label = f"#{task.task_number}"
+        if label:
+            draw.text((x + r + 4, y - r), label, fill=(220, 38, 38, 255))
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG")
+    buf.seek(0)
+    filename = f"sheet_{sheet_id}_page_{page}_markup.png"
+    return StreamingResponse(
+        buf,
+        media_type="image/png",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 
 # ---------- Markers ----------
@@ -1037,6 +1105,7 @@ def delete_task(
     markers = db.query(Marker).filter(Marker.task_id == task_id).all()
     for m in markers:
         db.delete(m)
+    db.query(Comment).filter(Comment.task_id == task_id).delete()
     db.delete(task)
     db.commit()
     return {"status": "deleted"}
@@ -1090,18 +1159,45 @@ async def upload_after_image(
     return {"path": task.after_image}
 
 
+# ---------- Punch list with filters ----------
 @app.get("/projects/{project_id}/punchlist")
 def list_punchlist(
     project_id: int,
+    status: Optional[str] = None,
+    type: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    q: Optional[str] = None,
     auth=Depends(require_project_member),
     db: Session = Depends(get_db),
 ):
-    tasks = (
-        db.query(Task)
-        .filter(Task.project_id == project_id)
-        .order_by(Task.task_number.desc())
-        .all()
-    )
+    query = db.query(Task).filter(Task.project_id == project_id)
+
+    if status and status.lower() not in ("all", ""):
+        s = status.lower()
+        if s == "open":
+            query = query.filter(Task.status != "Closed")
+        elif s in ("closed", "completed"):
+            query = query.filter(Task.status == "Closed")
+        elif s == "ready for review":
+            query = query.filter(Task.status == "Ready for Review")
+        else:
+            query = query.filter(Task.status == status)
+
+    if type and type.strip() and type.lower() != "all":
+        query = query.filter(Task.type.ilike(f"%{type.strip()}%"))
+
+    if assigned_to and assigned_to.strip() and assigned_to.lower() != "all":
+        query = query.filter(Task.assigned_to.ilike(f"%{assigned_to.strip()}%"))
+
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            (Task.title.ilike(term))
+            | (Task.description.ilike(term))
+            | (Task.room_or_location.ilike(term))
+        )
+
+    tasks = query.order_by(Task.task_number.desc()).all()
     result = []
     for t in tasks:
         marker = db.query(Marker).filter(Marker.task_id == t.id).first()
@@ -1132,3 +1228,106 @@ def list_punchlist(
             }
         )
     return result
+
+
+# ---------- Comments ----------
+class CommentCreate(BaseModel):
+    body: str
+
+
+class CommentOut(BaseModel):
+    id: int
+    task_id: int
+    user_id: int
+    author_name: str
+    body: str
+    created_at: Optional[datetime] = None
+
+
+@app.get("/tasks/{task_id}/comments", response_model=List[CommentOut])
+def list_comments(
+    task_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    role = get_project_role(current_user, task.project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+
+    comments = (
+        db.query(Comment)
+        .filter(Comment.task_id == task_id)
+        .order_by(Comment.created_at.asc())
+        .all()
+    )
+    result = []
+    for c in comments:
+        user = db.query(User).filter(User.user_id == c.user_id).first()
+        result.append(
+            CommentOut(
+                id=c.id,
+                task_id=c.task_id,
+                user_id=c.user_id,
+                author_name=user.name if user else "Unknown",
+                body=c.body,
+                created_at=c.created_at,
+            )
+        )
+    return result
+
+
+@app.post("/tasks/{task_id}/comments", response_model=CommentOut, status_code=201)
+def create_comment(
+    task_id: int,
+    data: CommentCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    task = db.query(Task).filter(Task.id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    role = get_project_role(current_user, task.project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+
+    body = (data.body or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="Comment cannot be empty")
+
+    comment = Comment(task_id=task_id, user_id=current_user.user_id, body=body)
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+    return CommentOut(
+        id=comment.id,
+        task_id=comment.task_id,
+        user_id=comment.user_id,
+        author_name=current_user.name,
+        body=comment.body,
+        created_at=comment.created_at,
+    )
+
+
+@app.delete("/comments/{comment_id}")
+def delete_comment(
+    comment_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    comment = db.query(Comment).filter(Comment.id == comment_id).first()
+    if not comment:
+        raise HTTPException(status_code=404, detail="Comment not found")
+    task = db.query(Task).filter(Task.id == comment.task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    role = get_project_role(current_user, task.project_id, db)
+    if role is None:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
+    if comment.user_id != current_user.user_id and role not in ("admin", "manager"):
+        raise HTTPException(status_code=403, detail="Not allowed to delete this comment")
+    db.delete(comment)
+    db.commit()
+    return {"status": "deleted"}
