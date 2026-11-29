@@ -25,6 +25,7 @@ export default function SheetDetail() {
   const pageWrapperRef = useRef(null);
 
   const [projectRole, setProjectRole] = useState(null);
+  const [assignees, setAssignees] = useState([]);
 
   const [showTaskForm, setShowTaskForm] = useState(false);
   const [pendingClick, setPendingClick] = useState(null);
@@ -39,6 +40,9 @@ export default function SheetDetail() {
   const [beforeFile, setBeforeFile] = useState(null);
   const [afterFile, setAfterFile] = useState(null);
   const [uploading, setUploading] = useState(false);
+
+  const [comments, setComments] = useState([]);
+  const [commentBody, setCommentBody] = useState("");
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [filterStatus, setFilterStatus] = useState("all");
@@ -83,7 +87,23 @@ export default function SheetDetail() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setProjectRole(d?.role || null))
       .catch(() => setProjectRole(null));
+
+    fetch(`http://127.0.0.1:8000/projects/${projectId}/assignees`, {
+      headers: authHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setAssignees)
+      .catch(() => setAssignees([]));
   }, [projectId]);
+
+  const loadComments = (taskId) => {
+    fetch(`http://127.0.0.1:8000/tasks/${taskId}/comments`, {
+      headers: authHeaders(),
+    })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setComments)
+      .catch(() => setComments([]));
+  };
 
   const handlePageClick = (e) => {
     if (!placingMarker || !pageWrapperRef.current) return;
@@ -164,23 +184,21 @@ export default function SheetDetail() {
       alert("This marker has no linked task.");
       return;
     }
-    const pid = fromProjectId || sheet?.project_id;
     const res = await fetch(
-      `http://127.0.0.1:8000/projects/${pid}/tasks`,
+      `http://127.0.0.1:8000/tasks/${marker.task_id}`,
       { headers: authHeaders() }
     );
     if (!res.ok) {
-      alert("Failed to load tasks");
+      alert("Failed to load task");
       return;
     }
-    const tasks = await res.json();
-    const task = tasks.find((t) => t.id === marker.task_id);
-    if (task) {
-      setSelectedTask({ ...task, markerId: marker.id });
-      setAssignName(task.assigned_to || "");
-      setBeforeFile(null);
-      setAfterFile(null);
-    }
+    const task = await res.json();
+    setSelectedTask({ ...task, markerId: marker.id });
+    setAssignName(task.assigned_to || "");
+    setBeforeFile(null);
+    setAfterFile(null);
+    setCommentBody("");
+    loadComments(task.id);
   };
 
   const saveAssignment = async () => {
@@ -197,7 +215,10 @@ export default function SheetDetail() {
     );
     if (res.ok) {
       const updated = await res.json();
-      setSelectedTask((prev) => ({ ...prev, assigned_to: updated.assigned_to }));
+      setSelectedTask((prev) => ({
+        ...prev,
+        assigned_to: updated.assigned_to,
+      }));
       alert("Assignment saved");
     } else {
       const err = await res.json().catch(() => ({}));
@@ -219,7 +240,12 @@ export default function SheetDetail() {
     );
     if (res.ok) {
       const updated = await res.json();
-      setSelectedTask((prev) => ({ ...prev, status: updated.status }));
+      setSelectedTask((prev) => ({
+        ...prev,
+        status: updated.status,
+        closed_by: updated.closed_by,
+        closed_at: updated.closed_at,
+      }));
       if (status === "Closed") {
         setSelectedTask(null);
         alert("Task marked complete.");
@@ -274,6 +300,25 @@ export default function SheetDetail() {
     }
   };
 
+  const postComment = async () => {
+    if (!commentBody.trim() || !selectedTask) return;
+    const res = await fetch(
+      `http://127.0.0.1:8000/tasks/${selectedTask.id}/comments`,
+      {
+        method: "POST",
+        headers: authHeaders(true),
+        body: JSON.stringify({ body: commentBody }),
+      }
+    );
+    if (res.ok) {
+      setCommentBody("");
+      loadComments(selectedTask.id);
+    } else {
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || "Failed to post comment");
+    }
+  };
+
   const handleDeleteMarker = async (markerId) => {
     if (!window.confirm("Delete this marker and its task?")) return;
 
@@ -301,6 +346,25 @@ export default function SheetDetail() {
   const handleExportReport = () => {
     setMenuOpen(false);
     setShowExportModal(true);
+  };
+
+  const exportMarkup = async () => {
+    setMenuOpen(false);
+    const res = await fetch(
+      `http://127.0.0.1:8000/sheets/${id}/export-markup?page=${pageNumber}`,
+      { headers: authHeaders() }
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      alert(err.detail || "Export failed");
+      return;
+    }
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `sheet_${id}_page_${pageNumber}_markup.png`;
+    a.click();
+    URL.revokeObjectURL(a.href);
   };
 
   const runExport = () => {
@@ -376,7 +440,10 @@ export default function SheetDetail() {
             <div className="popup-menu">
               <button onClick={() => alert("Coming soon")}>+ New Page</button>
               <button onClick={() => alert("Coming soon")}>Insert PDF</button>
-              <button onClick={handleExportReport}>Export Report</button>
+              <button onClick={handleExportReport}>Export Report (PDF)</button>
+              <button onClick={exportMarkup}>
+                Export marked-up drawing (page {pageNumber})
+              </button>
               <button onClick={() => setMenuOpen(false)}>Close</button>
             </div>
           )}
@@ -477,7 +544,7 @@ export default function SheetDetail() {
             />
             <input
               type="text"
-              placeholder="Type (e.g. Electrical, Plumbing, Leak)"
+              placeholder="Type (e.g. Electrical, Plumbing)"
               value={taskType}
               onChange={(e) => setTaskType(e.target.value)}
               style={{ width: "100%", marginBottom: "10px" }}
@@ -489,15 +556,21 @@ export default function SheetDetail() {
               onChange={(e) => setTaskRoom(e.target.value)}
               style={{ width: "100%", marginBottom: "10px" }}
             />
-            {can(projectRole, "assign") && (
-              <input
-                type="text"
-                placeholder="Assigned to (optional)"
+            <label style={{ display: "block", marginBottom: "16px" }}>
+              Assign to
+              <select
                 value={taskAssignedTo}
                 onChange={(e) => setTaskAssignedTo(e.target.value)}
-                style={{ width: "100%", marginBottom: "16px" }}
-              />
-            )}
+                style={{ width: "100%", marginTop: "6px" }}
+              >
+                <option value="">Unassigned</option>
+                {assignees.map((a) => (
+                  <option key={a.user_id} value={a.name}>
+                    {a.name} ({a.role})
+                  </option>
+                ))}
+              </select>
+            </label>
             <div
               style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
             >
@@ -520,7 +593,7 @@ export default function SheetDetail() {
           <div
             className="modal"
             onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: "480px" }}
+            style={{ maxWidth: "480px", maxHeight: "90vh", overflowY: "auto" }}
           >
             <h3>
               #{selectedTask.task_number} {selectedTask.title}
@@ -544,6 +617,14 @@ export default function SheetDetail() {
                 <strong>Assigned to:</strong> {selectedTask.assigned_to}
               </p>
             )}
+            {selectedTask.status === "Closed" && selectedTask.closed_by && (
+              <p>
+                <strong>Closed by:</strong> {selectedTask.closed_by}
+                {selectedTask.closed_at
+                  ? ` (${new Date(selectedTask.closed_at).toLocaleString()})`
+                  : ""}
+              </p>
+            )}
 
             {can(projectRole, "assign") && (
               <div
@@ -563,9 +644,7 @@ export default function SheetDetail() {
                   Assigned to
                 </label>
                 <div style={{ display: "flex", gap: "8px" }}>
-                  <input
-                    type="text"
-                    placeholder="Name of person responsible"
+                  <select
                     value={assignName}
                     onChange={(e) => setAssignName(e.target.value)}
                     style={{
@@ -574,7 +653,14 @@ export default function SheetDetail() {
                       borderRadius: "6px",
                       border: "1px solid #cbd5e1",
                     }}
-                  />
+                  >
+                    <option value="">Unassigned</option>
+                    {assignees.map((a) => (
+                      <option key={a.user_id} value={a.name}>
+                        {a.name} ({a.role})
+                      </option>
+                    ))}
+                  </select>
                   <button className="btn-secondary" onClick={saveAssignment}>
                     Save
                   </button>
@@ -727,6 +813,51 @@ export default function SheetDetail() {
               </>
             )}
 
+            {/* Comments */}
+            <div
+              style={{
+                marginTop: 16,
+                borderTop: "1px solid #e2e8f0",
+                paddingTop: 12,
+              }}
+            >
+              <h4 style={{ margin: "0 0 8px" }}>Comments</h4>
+              {comments.length === 0 ? (
+                <p style={{ color: "#94a3b8", fontSize: 13 }}>No comments yet.</p>
+              ) : (
+                comments.map((c) => (
+                  <div key={c.id} style={{ marginBottom: 10, fontSize: 14 }}>
+                    <strong>{c.author_name}</strong>{" "}
+                    <small style={{ color: "#64748b" }}>
+                      {c.created_at
+                        ? new Date(c.created_at).toLocaleString()
+                        : ""}
+                    </small>
+                    <div>{c.body}</div>
+                  </div>
+                ))
+              )}
+              {can(projectRole, "comment") && (
+                <>
+                  <textarea
+                    value={commentBody}
+                    onChange={(e) => setCommentBody(e.target.value)}
+                    rows={2}
+                    style={{ width: "100%", marginTop: 8 }}
+                    placeholder="Add a comment..."
+                  />
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ marginTop: 8 }}
+                    onClick={postComment}
+                  >
+                    Post
+                  </button>
+                </>
+              )}
+            </div>
+
             <div
               style={{
                 display: "flex",
@@ -809,7 +940,6 @@ export default function SheetDetail() {
               <option value="open">Open (not completed)</option>
               <option value="completed">Completed only</option>
               <option value="Open">Open</option>
-              <option value="In Progress">In Progress</option>
               <option value="Ready for Review">Ready for Review</option>
               <option value="Closed">Closed</option>
             </select>
@@ -821,7 +951,7 @@ export default function SheetDetail() {
             </label>
             <input
               type="text"
-              placeholder="e.g. Electrical, Plumbing (leave blank for all)"
+              placeholder="e.g. Electrical (leave blank for all)"
               value={filterType}
               onChange={(e) => setFilterType(e.target.value)}
               style={{ width: "100%", marginBottom: "12px", padding: "8px" }}

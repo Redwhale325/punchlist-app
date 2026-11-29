@@ -37,6 +37,7 @@ export function can(projectRole, action) {
     deleteTask: ["manager"],
     deleteMarker: ["manager"],
     viewReport: ["manager", "reviewer", "contractor", "subcontractor"],
+    comment: ["manager", "reviewer", "contractor", "subcontractor"],
   };
 
   return (map[action] || []).includes(r);
