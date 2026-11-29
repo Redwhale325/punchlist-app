@@ -15,6 +15,7 @@ from jose import jwt, JWTError
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import inch
+from reportlab.lib.utils import ImageReader
 from pdf2image import convert_from_path
 from PIL import Image, ImageDraw
 
@@ -497,7 +498,130 @@ def get_project(
     }
 
 
-# ---------- PDF Report ----------
+# ---------- PDF Report helpers ----------
+def _resolve_upload_path(url_path: Optional[str]) -> Optional[str]:
+    """Map DB path '/uploads/evidence/...' to a real file on disk."""
+    if not url_path:
+        return None
+
+    cleaned = (
+        url_path.replace("\u202f", " ")
+        .replace("\xa0", " ")
+        .replace("\u2009", " ")
+        .strip()
+    )
+    rel = cleaned.lstrip("/")
+    basename = os.path.basename(rel)
+
+    evidence_dir = os.path.join(os.getcwd(), "uploads", "evidence")
+    uploads_dir = os.path.join(os.getcwd(), "uploads")
+
+    candidates = [
+        rel,
+        os.path.join(os.getcwd(), rel),
+        os.path.join(evidence_dir, basename),
+        os.path.join(uploads_dir, basename),
+    ]
+    for p in candidates:
+        p = os.path.normpath(p)
+        if os.path.isfile(p):
+            return p
+
+    if os.path.isdir(evidence_dir):
+        prefix = (
+            basename.split("_Screenshot")[0]
+            if "_Screenshot" in basename
+            else basename[:20]
+        )
+        try:
+            for name in os.listdir(evidence_dir):
+                n = name.replace("\u202f", " ").replace("\xa0", " ")
+                b = basename.replace("\u202f", " ").replace("\xa0", " ")
+                if n == b or (prefix and n.startswith(prefix)):
+                    full = os.path.join(evidence_dir, name)
+                    if os.path.isfile(full):
+                        return full
+        except OSError:
+            pass
+
+    print(f"[report] file not found for: {url_path!r}")
+    return None
+
+
+def _resolve_pdf_path(pdf_path: Optional[str]) -> Optional[str]:
+    if not pdf_path:
+        return None
+    rel = pdf_path.lstrip("/")
+    candidates = [
+        rel,
+        os.path.join(os.getcwd(), rel),
+        os.path.join("uploads", os.path.basename(rel)),
+        os.path.join(os.getcwd(), "uploads", os.path.basename(rel)),
+    ]
+    for p in candidates:
+        p = os.path.normpath(p)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _marker_zoom_image(sheet: Sheet, marker: Marker, task_number: int, pad: float = 0.12):
+    """
+    Render the sheet page, crop a zoomed region around the marker,
+    draw a red pin, return a ReportLab ImageReader (or None on failure).
+    """
+    pdf_file = _resolve_pdf_path(sheet.pdf_path)
+    if not pdf_file:
+        print(f"[report] sheet PDF missing: {sheet.pdf_path}")
+        return None
+
+    page = marker.page_number or 1
+    try:
+        images = convert_from_path(
+            pdf_file, first_page=page, last_page=page, dpi=150
+        )
+    except Exception as e:
+        print(f"[report] pdf2image failed: {e}")
+        return None
+
+    if not images:
+        return None
+
+    img = images[0].convert("RGB")
+    w, h = img.size
+    cx = float(marker.x_norm) * w
+    cy = float(marker.y_norm) * h
+
+    half_w = max(80, int(w * pad))
+    half_h = max(80, int(h * pad))
+    left = max(0, int(cx - half_w))
+    top = max(0, int(cy - half_h))
+    right = min(w, int(cx + half_w))
+    bottom = min(h, int(cy + half_h))
+    crop = img.crop((left, top, right, bottom))
+
+    draw = ImageDraw.Draw(crop)
+    lx = cx - left
+    ly = cy - top
+    r = max(10, int(min(crop.size) * 0.04))
+    draw.ellipse(
+        [lx - r, ly - r, lx + r, ly + r],
+        outline=(220, 38, 38),
+        width=4,
+    )
+    draw.ellipse(
+        [lx - 3, ly - 3, lx + 3, ly + 3],
+        fill=(220, 38, 38),
+    )
+    label = f"#{task_number}"
+    draw.text((lx + r + 6, ly - r - 2), label, fill=(220, 38, 38))
+
+    buf = io.BytesIO()
+    crop.save(buf, format="PNG")
+    buf.seek(0)
+    return ImageReader(buf)
+
+
 @app.get("/projects/{project_id}/report")
 def generate_report(
     project_id: int,
@@ -549,43 +673,196 @@ def generate_report(
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
     width, height = letter
+    margin = 0.6 * inch
 
-    c.setFont("Helvetica-Bold", 16)
-    c.drawString(1 * inch, height - 1 * inch, project.project_name or "Project Report")
+    # ── Cover ──────────────────────────────────────────────
+    c.setFont("Helvetica-Bold", 22)
+    c.drawString(margin, height - 1.2 * inch, project.project_name or "Project Report")
+    c.setStrokeColorRGB(0.15, 0.35, 0.65)
+    c.setLineWidth(2)
+    c.line(margin, height - 1.35 * inch, width - margin, height - 1.35 * inch)
+    c.setStrokeColorRGB(0, 0, 0)
+    c.setLineWidth(1)
+
     c.setFont("Helvetica", 12)
-    c.drawString(1 * inch, height - 1.3 * inch, project.location or "")
-    c.drawString(
-        1 * inch,
-        height - 1.6 * inch,
-        f"Task Report — {datetime.now().strftime('%b %d, %Y')}",
-    )
-    c.setFont("Helvetica", 10)
-    c.drawString(1 * inch, height - 2.0 * inch, f"Tasks: {len(tasks)}")
+    y = height - 1.7 * inch
+    if project.location:
+        c.drawString(margin, y, project.location)
+        y -= 0.28 * inch
+    c.drawString(margin, y, f"Task Report — {datetime.now().strftime('%b %d, %Y')}")
+    y -= 0.28 * inch
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(margin, y, f"{len(tasks)} task{'s' if len(tasks) != 1 else ''}")
     c.showPage()
 
+    # ── Task pages ─────────────────────────────────────────
     for t in tasks:
-        c.setFont("Helvetica-Bold", 14)
-        c.drawString(
-            0.5 * inch, height - 0.7 * inch, f"#{t.task_number} {t.title or 'Untitled'}"
-        )
-        y = height - 1.2 * inch
-        lines = [
-            ("STATUS", t.status or "Open"),
-            ("TYPE", t.type or ""),
-            ("ASSIGNED TO", t.assigned_to or "Unassigned"),
-            ("DESCRIPTION", (t.description or "")[:80]),
-            ("LOCATION", t.room_or_location or ""),
-            (
-                "CLOSED BY",
-                f"{t.closed_by or '—'} {t.closed_at.strftime('%b %d, %Y') if t.closed_at else ''}".strip(),
-            ),
-        ]
-        for label, val in lines:
-            c.setFont("Helvetica-Bold", 10)
-            c.drawString(0.5 * inch, y, label)
+        # Header
+        c.setFont("Helvetica-Bold", 16)
+        title = f"#{t.task_number}  {t.title or 'Untitled'}"
+        c.drawString(margin, height - 0.65 * inch, title[:70])
+
+        status_text = t.status or "Open"
+        c.setFont("Helvetica-Bold", 11)
+        sw = c.stringWidth(status_text, "Helvetica-Bold", 11)
+        c.drawString(width - margin - sw, height - 0.65 * inch, status_text)
+
+        c.setStrokeColorRGB(0.8, 0.8, 0.8)
+        c.line(margin, height - 0.78 * inch, width - margin, height - 0.78 * inch)
+        c.setStrokeColorRGB(0, 0, 0)
+
+        # 2-column metadata
+        left_x = margin
+        right_x = width / 2 + 0.1 * inch
+        row_h = 0.32 * inch
+        y = height - 1.05 * inch
+
+        def meta_row(y, left_label, left_val, right_label, right_val):
+            c.setFont("Helvetica-Bold", 8)
+            c.setFillColorRGB(0.4, 0.4, 0.4)
+            c.drawString(left_x, y, left_label)
+            if right_label:
+                c.drawString(right_x, y, right_label)
+            c.setFillColorRGB(0, 0, 0)
             c.setFont("Helvetica", 10)
-            c.drawString(0.5 * inch, y - 0.2 * inch, val)
-            y -= 0.55 * inch
+            c.drawString(left_x, y - 0.14 * inch, str(left_val or "—")[:40])
+            if right_label:
+                c.drawString(right_x, y - 0.14 * inch, str(right_val or "—")[:40])
+            return y - row_h
+
+        y = meta_row(y, "STATUS", t.status or "Open", "TYPE", t.type)
+        y = meta_row(
+            y,
+            "ASSIGNED TO",
+            t.assigned_to or "Unassigned",
+            "LOCATION",
+            t.room_or_location,
+        )
+        closed = (
+            f"{t.closed_by} {t.closed_at.strftime('%b %d, %Y')}"
+            if t.closed_by and t.closed_at
+            else (t.closed_by or "—")
+        )
+        y = meta_row(y, "CLOSED BY", closed, "", "")
+
+        c.setFont("Helvetica-Bold", 8)
+        c.setFillColorRGB(0.4, 0.4, 0.4)
+        c.drawString(left_x, y, "DESCRIPTION")
+        c.setFillColorRGB(0, 0, 0)
+        c.setFont("Helvetica", 10)
+        desc = (t.description or "—")[:160]
+        c.drawString(left_x, y - 0.14 * inch, desc)
+        y -= 0.4 * inch
+
+        # Drawing zoom (middle band)
+        draw_bottom = 3.0 * inch
+        marker = db.query(Marker).filter(Marker.task_id == t.id).first()
+        if marker:
+            sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
+            if sheet and sheet.pdf_path:
+                try:
+                    zoom = _marker_zoom_image(sheet, marker, t.task_number, pad=0.12)
+                    if zoom:
+                        c.setFont("Helvetica-Bold", 8)
+                        c.setFillColorRGB(0.4, 0.4, 0.4)
+                        c.drawString(margin, y, "ON DRAWING")
+                        c.setFillColorRGB(0, 0, 0)
+                        zoom_top = y - 0.12 * inch
+                        zoom_h = max(1.5 * inch, zoom_top - draw_bottom - 0.15 * inch)
+                        zoom_w = width - 2 * margin
+                        c.drawImage(
+                            zoom,
+                            margin,
+                            zoom_top - zoom_h,
+                            width=zoom_w,
+                            height=zoom_h,
+                            preserveAspectRatio=True,
+                            anchor="n",
+                        )
+                    else:
+                        c.setFont("Helvetica", 8)
+                        c.drawString(margin, y, "(Could not render drawing zoom)")
+                except Exception as e:
+                    print(f"[report] marker zoom failed task {t.id}: {e}")
+                    c.setFont("Helvetica", 8)
+                    c.drawString(margin, y, "(Drawing zoom failed)")
+            else:
+                c.setFont("Helvetica", 8)
+                c.drawString(margin, y, "(No drawing file)")
+        else:
+            c.setFont("Helvetica", 8)
+            c.setFillColorRGB(0.5, 0.5, 0.5)
+            c.drawString(margin, y, "No marker linked to this task")
+            c.setFillColorRGB(0, 0, 0)
+
+        # Before / After fixed at bottom
+        img_w = 3.4 * inch
+        img_h = 2.3 * inch
+        img_y = 0.45 * inch
+        gap = 0.25 * inch
+
+        before_path = _resolve_upload_path(t.before_image)
+        after_path = _resolve_upload_path(t.after_image)
+
+        if before_path or after_path or t.before_image or t.after_image:
+            c.setStrokeColorRGB(0.85, 0.85, 0.85)
+            c.line(
+                margin,
+                img_y + img_h + 0.28 * inch,
+                width - margin,
+                img_y + img_h + 0.28 * inch,
+            )
+            c.setStrokeColorRGB(0, 0, 0)
+
+        if before_path:
+            try:
+                c.setFont("Helvetica-Bold", 8)
+                c.setFillColorRGB(0.4, 0.4, 0.4)
+                c.drawString(margin, img_y + img_h + 0.1 * inch, "BEFORE")
+                c.setFillColorRGB(0, 0, 0)
+                c.drawImage(
+                    before_path,
+                    margin,
+                    img_y,
+                    width=img_w,
+                    height=img_h,
+                    preserveAspectRatio=True,
+                    anchor="sw",
+                )
+            except Exception as e:
+                print(f"before failed {t.id}: {e}")
+                c.setFont("Helvetica", 8)
+                c.drawString(margin, img_y, "(Before failed)")
+        elif t.before_image:
+            c.setFont("Helvetica", 8)
+            c.drawString(margin, img_y + img_h, "(Before missing on disk)")
+
+        if after_path:
+            try:
+                ax = margin + img_w + gap
+                c.setFont("Helvetica-Bold", 8)
+                c.setFillColorRGB(0.4, 0.4, 0.4)
+                c.drawString(ax, img_y + img_h + 0.1 * inch, "AFTER")
+                c.setFillColorRGB(0, 0, 0)
+                c.drawImage(
+                    after_path,
+                    ax,
+                    img_y,
+                    width=img_w,
+                    height=img_h,
+                    preserveAspectRatio=True,
+                    anchor="sw",
+                )
+            except Exception as e:
+                print(f"after failed {t.id}: {e}")
+                c.setFont("Helvetica", 8)
+                c.drawString(margin + img_w + gap, img_y, "(After failed)")
+        elif t.after_image:
+            c.setFont("Helvetica", 8)
+            c.drawString(
+                margin + img_w + gap, img_y + img_h, "(After missing on disk)"
+            )
+
         c.showPage()
 
     c.save()
