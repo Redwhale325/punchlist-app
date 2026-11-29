@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { BASE_URL } from "../api/client";
 import "./CreateProject.css";
 
 export default function CreateProject() {
@@ -38,7 +39,7 @@ export default function CreateProject() {
     const token = localStorage.getItem("token");
 
     try {
-      const res = await fetch("http://127.0.0.1:8000/projects", {
+      const res = await fetch(`${BASE_URL}/projects`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

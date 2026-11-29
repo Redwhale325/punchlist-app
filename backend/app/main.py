@@ -42,6 +42,7 @@ app.add_middleware(
         "http://localhost:5174",
         "http://localhost:5178",
         "http://localhost:5179",
+        "http://192.168.1.206:5173",
     ],
     allow_methods=["*"],
     allow_headers=["*"],

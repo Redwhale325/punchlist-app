@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { BASE_URL } from "../api/client";
 import "./Projects.css";
 
 export default function Projects() {
@@ -12,7 +13,7 @@ export default function Projects() {
 
   useEffect(() => {
     const token = localStorage.getItem("token");
-    fetch("http://127.0.0.1:8000/projects", {
+    fetch(`${BASE_URL}/projects`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     })
       .then((res) => res.json())

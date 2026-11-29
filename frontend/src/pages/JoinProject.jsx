@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
+import { BASE_URL } from "../api/client";
 import "./JoinProject.css";
 
 export default function JoinProject() {
@@ -13,7 +14,7 @@ export default function JoinProject() {
   const token = localStorage.getItem("token");
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/invite/${code}`)
+    fetch(`${BASE_URL}/invite/${code}`)
       .then((res) => {
         if (!res.ok) throw new Error("Invalid invite link");
         return res.json();
@@ -32,7 +33,7 @@ export default function JoinProject() {
 
     setJoining(true);
     try {
-      const res = await fetch(`http://127.0.0.1:8000/invite/${code}/join`, {
+      const res = await fetch(`${BASE_URL}/invite/${code}/join`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` }
       });

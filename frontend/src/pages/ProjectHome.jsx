@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { authHeaders, can } from "../auth";
+import { BASE_URL } from "../api/client";
 import "./ProjectHome.css";
 
 export default function ProjectHome() {
@@ -65,7 +66,7 @@ export default function ProjectHome() {
     const qs = params.toString();
 
     fetch(
-      `http://127.0.0.1:8000/projects/${projectId}/punchlist${qs ? `?${qs}` : ""}`,
+      `${BASE_URL}/projects/${projectId}/punchlist${qs ? `?${qs}` : ""}`,
       { headers: authHeaders() }
     )
       .then((response) => {
@@ -82,7 +83,7 @@ export default function ProjectHome() {
 
   function loadMembers() {
     if (!can(projectRole, "invite")) return;
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/members`, {
+    fetch(`${BASE_URL}/projects/${projectId}/members`, {
       headers: authHeaders(),
     })
       .then((res) => (res.ok ? res.json() : []))
@@ -91,7 +92,7 @@ export default function ProjectHome() {
   }
 
   function loadAssignees() {
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/assignees`, {
+    fetch(`${BASE_URL}/projects/${projectId}/assignees`, {
       headers: authHeaders(),
     })
       .then((r) => (r.ok ? r.json() : []))
@@ -104,7 +105,7 @@ export default function ProjectHome() {
     setError("");
     setProject(null);
 
-    fetch(`http://127.0.0.1:8000/projects/${projectId}`, {
+    fetch(`${BASE_URL}/projects/${projectId}`, {
       headers: authHeaders(),
     })
       .then((response) => {
@@ -120,7 +121,7 @@ export default function ProjectHome() {
   }, [projectId]);
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/my-role`, {
+    fetch(`${BASE_URL}/projects/${projectId}/my-role`, {
       headers: authHeaders(),
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -133,7 +134,7 @@ export default function ProjectHome() {
     setSheetsLoading(true);
     setSheetsError("");
 
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/sheets`, {
+    fetch(`${BASE_URL}/projects/${projectId}/sheets`, {
       headers: authHeaders(),
     })
       .then((response) => {
@@ -173,7 +174,7 @@ export default function ProjectHome() {
     if (newSheetFile) formData.append("file", newSheetFile);
 
     try {
-      const res = await fetch("http://127.0.0.1:8000/sheets", {
+      const res = await fetch(`${BASE_URL}/sheets`, {
         method: "POST",
         headers: authHeaders(),
         body: formData,
@@ -198,7 +199,7 @@ export default function ProjectHome() {
     setShowAssignModal(true);
     setAssignLoading(true);
     try {
-      const res = await fetch("http://127.0.0.1:8000/sheets/unassigned", {
+      const res = await fetch(`${BASE_URL}/sheets/unassigned`, {
         headers: authHeaders(),
       });
       const data = await res.json();
@@ -217,7 +218,7 @@ export default function ProjectHome() {
 
     try {
       const res = await fetch(
-        `http://127.0.0.1:8000/sheets/${sheetId}/assign`,
+        `${BASE_URL}/sheets/${sheetId}/assign`,
         {
           method: "PATCH",
           headers: authHeaders(),
@@ -244,7 +245,7 @@ export default function ProjectHome() {
 
     try {
       const res = await fetch(
-        `http://127.0.0.1:8000/projects/${projectId}/tasks`,
+        `${BASE_URL}/projects/${projectId}/tasks`,
         {
           method: "POST",
           headers: authHeaders(true),
@@ -278,7 +279,7 @@ export default function ProjectHome() {
   const updateTaskStatus = async (taskId, status) => {
     const formData = new FormData();
     formData.append("status", status);
-    const res = await fetch(`http://127.0.0.1:8000/tasks/${taskId}`, {
+    const res = await fetch(`${BASE_URL}/tasks/${taskId}`, {
       method: "PATCH",
       headers: authHeaders(),
       body: formData,
@@ -295,7 +296,7 @@ export default function ProjectHome() {
     setInviteLoading(true);
     try {
       const res = await fetch(
-        `http://127.0.0.1:8000/projects/${projectId}/invite`,
+        `${BASE_URL}/projects/${projectId}/invite`,
         {
           method: "POST",
           headers: authHeaders(true),
@@ -325,7 +326,7 @@ export default function ProjectHome() {
   const handleRemoveMember = async (userId) => {
     if (!window.confirm("Remove this member from the project?")) return;
     const res = await fetch(
-      `http://127.0.0.1:8000/projects/${projectId}/members/${userId}`,
+      `${BASE_URL}/projects/${projectId}/members/${userId}`,
       { method: "DELETE", headers: authHeaders() }
     );
     if (res.ok) {
@@ -338,7 +339,7 @@ export default function ProjectHome() {
   };
 
   const handleDownloadReport = () => {
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/report`, {
+    fetch(`${BASE_URL}/projects/${projectId}/report`, {
       headers: authHeaders(),
     })
       .then((res) => {

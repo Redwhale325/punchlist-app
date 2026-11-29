@@ -1,6 +1,6 @@
-
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { BASE_URL } from "../api/client";
 import "./Home.css";
 
 export default function Home() {
@@ -24,7 +24,7 @@ export default function Home() {
 
   // Load projects independently
   useEffect(() => {
-    fetch("http://127.0.0.1:8000/projects")
+    fetch(`${BASE_URL}/projects`)
       .then((res) => {
         if (!res.ok) {
           throw new Error("Failed to load projects");
@@ -45,7 +45,7 @@ export default function Home() {
 
   // Load drawing sheets independently
   useEffect(() => {
-    fetch("http://127.0.0.1:8000/sheets")
+    fetch(`${BASE_URL}/sheets`)
       .then((res) => {
         if (!res.ok) {
           throw new Error("Failed to load drawing sheets");
@@ -83,7 +83,7 @@ export default function Home() {
         formData.append("file", newSheetFile);
       }
 
-      const res = await fetch("http://127.0.0.1:8000/sheets", {
+      const res = await fetch(`${BASE_URL}/sheets`, {
         method: "POST",
         body: formData,
       });

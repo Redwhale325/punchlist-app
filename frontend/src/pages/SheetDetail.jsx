@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Document, Page, pdfjs } from "react-pdf";
 import { authHeaders, can } from "../auth";
+import { BASE_URL } from "../api/client";
 import "./SheetDetail.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -53,7 +54,7 @@ export default function SheetDetail() {
   const projectId = fromProjectId || sheet?.project_id;
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/sheets/${id}`, {
+    fetch(`${BASE_URL}/sheets/${id}`, {
       headers: authHeaders(),
     })
       .then((res) => {
@@ -68,7 +69,7 @@ export default function SheetDetail() {
   }, [id]);
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/sheets/${id}/markers`, {
+    fetch(`${BASE_URL}/sheets/${id}/markers`, {
       headers: authHeaders(),
     })
       .then((res) => {
@@ -81,14 +82,14 @@ export default function SheetDetail() {
 
   useEffect(() => {
     if (!projectId) return;
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/my-role`, {
+    fetch(`${BASE_URL}/projects/${projectId}/my-role`, {
       headers: authHeaders(),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setProjectRole(d?.role || null))
       .catch(() => setProjectRole(null));
 
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/assignees`, {
+    fetch(`${BASE_URL}/projects/${projectId}/assignees`, {
       headers: authHeaders(),
     })
       .then((r) => (r.ok ? r.json() : []))
@@ -97,7 +98,7 @@ export default function SheetDetail() {
   }, [projectId]);
 
   const loadComments = (taskId) => {
-    fetch(`http://127.0.0.1:8000/tasks/${taskId}/comments`, {
+    fetch(`${BASE_URL}/tasks/${taskId}/comments`, {
       headers: authHeaders(),
     })
       .then((r) => (r.ok ? r.json() : []))
@@ -124,7 +125,7 @@ export default function SheetDetail() {
     }
 
     const taskRes = await fetch(
-      `http://127.0.0.1:8000/projects/${pid}/tasks`,
+      `${BASE_URL}/projects/${pid}/tasks`,
       {
         method: "POST",
         headers: authHeaders(true),
@@ -147,7 +148,7 @@ export default function SheetDetail() {
     const task = await taskRes.json();
 
     const markerRes = await fetch(
-      `http://127.0.0.1:8000/sheets/${id}/markers`,
+      `${BASE_URL}/sheets/${id}/markers`,
       {
         method: "POST",
         headers: authHeaders(true),
@@ -185,7 +186,7 @@ export default function SheetDetail() {
       return;
     }
     const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${marker.task_id}`,
+      `${BASE_URL}/tasks/${marker.task_id}`,
       { headers: authHeaders() }
     );
     if (!res.ok) {
@@ -206,7 +207,7 @@ export default function SheetDetail() {
     const formData = new FormData();
     formData.append("assigned_to", assignName);
     const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${selectedTask.id}`,
+      `${BASE_URL}/tasks/${selectedTask.id}`,
       {
         method: "PATCH",
         headers: authHeaders(),
@@ -231,7 +232,7 @@ export default function SheetDetail() {
     const formData = new FormData();
     formData.append("status", status);
     const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${selectedTask.id}`,
+      `${BASE_URL}/tasks/${selectedTask.id}`,
       {
         method: "PATCH",
         headers: authHeaders(),
@@ -270,8 +271,8 @@ export default function SheetDetail() {
 
     const endpoint =
       type === "before"
-        ? `http://127.0.0.1:8000/tasks/${selectedTask.id}/before-image`
-        : `http://127.0.0.1:8000/tasks/${selectedTask.id}/after-image`;
+        ? `${BASE_URL}/tasks/${selectedTask.id}/before-image`
+        : `${BASE_URL}/tasks/${selectedTask.id}/after-image`;
 
     try {
       const res = await fetch(endpoint, {
@@ -303,7 +304,7 @@ export default function SheetDetail() {
   const postComment = async () => {
     if (!commentBody.trim() || !selectedTask) return;
     const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${selectedTask.id}/comments`,
+      `${BASE_URL}/tasks/${selectedTask.id}/comments`,
       {
         method: "POST",
         headers: authHeaders(true),
@@ -323,7 +324,7 @@ export default function SheetDetail() {
     if (!window.confirm("Delete this marker and its task?")) return;
 
     const mRes = await fetch(
-      `http://127.0.0.1:8000/markers/${markerId}`,
+      `${BASE_URL}/markers/${markerId}`,
       { method: "DELETE", headers: authHeaders() }
     );
     if (!mRes.ok) {
@@ -333,7 +334,7 @@ export default function SheetDetail() {
     }
 
     if (selectedTask?.id) {
-      await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}`, {
+      await fetch(`${BASE_URL}/tasks/${selectedTask.id}`, {
         method: "DELETE",
         headers: authHeaders(),
       });
@@ -351,7 +352,7 @@ export default function SheetDetail() {
   const exportMarkup = async () => {
     setMenuOpen(false);
     const res = await fetch(
-      `http://127.0.0.1:8000/sheets/${id}/export-markup?page=${pageNumber}`,
+      `${BASE_URL}/sheets/${id}/export-markup?page=${pageNumber}`,
       { headers: authHeaders() }
     );
     if (!res.ok) {
@@ -381,7 +382,7 @@ export default function SheetDetail() {
     if (filterPhotos && filterPhotos !== "all") params.set("photos", filterPhotos);
 
     const qs = params.toString();
-    const url = `http://127.0.0.1:8000/projects/${pid}/report${qs ? `?${qs}` : ""}`;
+    const url = `${BASE_URL}/projects/${pid}/report${qs ? `?${qs}` : ""}`;
 
     fetch(url, { headers: authHeaders() })
       .then((res) => {
@@ -458,7 +459,7 @@ export default function SheetDetail() {
               style={{ position: "relative", display: "inline-block" }}
             >
               <Document
-                file={`http://127.0.0.1:8000${sheet.pdf_path}`}
+                file={`${BASE_URL}${sheet.pdf_path}`}
                 onLoadSuccess={({ numPages }) => setNumPages(numPages)}
               >
                 <Page pageNumber={pageNumber} width={900} />
@@ -688,7 +689,7 @@ export default function SheetDetail() {
                   </label>
                   {selectedTask.before_image ? (
                     <img
-                      src={`http://127.0.0.1:8000${selectedTask.before_image}`}
+                      src={`${BASE_URL}${selectedTask.before_image}`}
                       alt="Before"
                       style={{
                         width: "100%",
@@ -743,7 +744,7 @@ export default function SheetDetail() {
                   </label>
                   {selectedTask.after_image ? (
                     <img
-                      src={`http://127.0.0.1:8000${selectedTask.after_image}`}
+                      src={`${BASE_URL}${selectedTask.after_image}`}
                       alt="After"
                       style={{
                         width: "100%",
@@ -786,7 +787,7 @@ export default function SheetDetail() {
               <>
                 {selectedTask.before_image && (
                   <img
-                    src={`http://127.0.0.1:8000${selectedTask.before_image}`}
+                    src={`${BASE_URL}${selectedTask.before_image}`}
                     alt="Before"
                     style={{
                       width: "100%",
@@ -799,7 +800,7 @@ export default function SheetDetail() {
                 )}
                 {selectedTask.after_image && (
                   <img
-                    src={`http://127.0.0.1:8000${selectedTask.after_image}`}
+                    src={`${BASE_URL}${selectedTask.after_image}`}
                     alt="After"
                     style={{
                       width: "100%",
