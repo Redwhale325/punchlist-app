@@ -18,6 +18,7 @@ class Task(Base):
     sheet_id = Column(Integer, ForeignKey("sheets.id"), nullable=True)
 
     created_by = Column(String, nullable=True)
+    created_by_user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
     assigned_to = Column(String, nullable=True)
 
     before_image = Column(String, nullable=True)

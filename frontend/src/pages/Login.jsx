@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { BASE_URL } from "../api/client";
 import "./Login.css";
 
 export default function Login() {
@@ -13,7 +14,7 @@ export default function Login() {
     setLoading(true);
 
     try {
-      const res = await fetch("http://localhost:8000/login", {
+      const res = await fetch(`${BASE_URL}/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
@@ -28,6 +29,7 @@ export default function Login() {
       localStorage.setItem("token", data.access_token);
       localStorage.setItem("userName", data.name || "");
       localStorage.setItem("role", data.role || "user");
+      localStorage.setItem("userId", String(data.user_id));
       window.location.href = "/projects";
     } catch (err) {
       setError(err.message);

@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { BASE_URL } from "../api/client";
 import "./CreateProject.css";
 
 export default function CreateProject() {
@@ -32,13 +33,20 @@ export default function CreateProject() {
       setError("Project name is required");
       return;
     }
+
+    if (form.start_date && form.expected_end_date && form.expected_end_date < form.start_date ) {
+      setError("Expected end date cannot be earlier than the start date.");
+      return;
+    }
+
+    
     setError("");
     setLoading(true);
 
     const token = localStorage.getItem("token");
 
     try {
-      const res = await fetch("http://127.0.0.1:8000/projects", {
+      const res = await fetch(`${BASE_URL}/projects`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

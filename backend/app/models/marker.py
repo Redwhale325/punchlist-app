@@ -11,5 +11,10 @@ class Marker(Base):
     x_norm = Column(Float, nullable=False)
     y_norm = Column(Float, nullable=False)
     label = Column(String, nullable=True)
-    task_id = Column(Integer, ForeignKey("tasks.id"), nullable=True)  # optional link to a task
+    task_id = Column(Integer, ForeignKey("tasks.id"), nullable=True)
+    created_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id"),
+        nullable=True
+    )
     created_at = Column(DateTime(timezone=True), server_default=func.now())

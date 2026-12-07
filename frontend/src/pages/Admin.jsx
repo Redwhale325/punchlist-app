@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { BASE_URL } from "../api/client";
 import "./Admin.css";
 
 export default function Admin() {
@@ -25,7 +26,7 @@ export default function Admin() {
 
   const fetchUsers = async () => {
     try {
-      const res = await fetch("http://127.0.0.1:8000/admin/users", {
+      const res = await fetch(`${BASE_URL}/admin/users`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.status === 403) {
@@ -45,7 +46,7 @@ export default function Admin() {
   const handleCreateAdmin = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch("http://127.0.0.1:8000/admin/create", {
+      const res = await fetch(`${BASE_URL}/admin/create`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -69,7 +70,7 @@ export default function Admin() {
 
   const handleRoleChange = async (userId, newRole) => {
     try {
-      const res = await fetch(`http://127.0.0.1:8000/admin/users/${userId}/role?role=${newRole}`, {
+      const res = await fetch(`${BASE_URL}/admin/users/${userId}/role?role=${newRole}`, {
         method: "PUT",
         headers: { Authorization: `Bearer ${token}` }
       });

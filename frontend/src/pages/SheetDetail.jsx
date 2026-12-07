@@ -1,8 +1,11 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Document, Page, pdfjs } from "react-pdf";
-import { authHeaders, can } from "../auth";
+import { authHeaders, can, canDeleteOwnedRecord, getAssignableUsers } from "../auth";
+import { BASE_URL } from "../api/client";
 import "./SheetDetail.css";
+import TaskDetailsModal from "./TaskDetailsModal";
+import AssigneeSelector from "./AssigneeSelector";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -14,6 +17,7 @@ export default function SheetDetail() {
   const navigate = useNavigate();
   const location = useLocation();
   const fromProjectId = location.state?.fromProjectId;
+  const targetTaskId = location.state?.targetTaskId;
 
   const [sheet, setSheet] = useState(null);
   const [numPages, setNumPages] = useState(null);
@@ -22,7 +26,12 @@ export default function SheetDetail() {
   const [loading, setLoading] = useState(true);
   const [markers, setMarkers] = useState([]);
   const [placingMarker, setPlacingMarker] = useState(false);
+  const [targetMarkerId, setTargetMarkerId] = useState(null);
+
   const pageWrapperRef = useRef(null);
+  const targetMarkerRef = useRef(null);
+  const hasScrolledToMarker = useRef(false);
+  const [renderedPage, setRenderedPage] = useState(null);
 
   const [projectRole, setProjectRole] = useState(null);
   const [assignees, setAssignees] = useState([]);
@@ -33,16 +42,21 @@ export default function SheetDetail() {
   const [taskDescription, setTaskDescription] = useState("");
   const [taskType, setTaskType] = useState("");
   const [taskRoom, setTaskRoom] = useState("");
-  const [taskAssignedTo, setTaskAssignedTo] = useState("");
+  const [taskAssigneeIds, setTaskAssigneeIds] = useState([]);
+  const [taskFormError, setTaskFormError] = useState("");
+
+  const [taskMode, setTaskMode] = useState("new");
+  const [eligibleTasks, setEligibleTasks] = useState([]);
+  const [existingTaskId, setExistingTaskId] = useState("");
+  const [loadingEligibleTasks, setLoadingEligibleTasks] = useState(false);
+  const [eligibleTasksError, setEligibleTasksError] = useState("");
+  const [linkingMarker, setLinkingMarker] = useState(false);
+
+  const [markerToDelete, setMarkerToDelete] = useState(null);
+  const [deletingMarker, setDeletingMarker] = useState(false);
+  const [deleteMarkerError, setDeleteMarkerError] = useState("");
 
   const [selectedTask, setSelectedTask] = useState(null);
-  const [assignName, setAssignName] = useState("");
-  const [beforeFile, setBeforeFile] = useState(null);
-  const [afterFile, setAfterFile] = useState(null);
-  const [uploading, setUploading] = useState(false);
-
-  const [comments, setComments] = useState([]);
-  const [commentBody, setCommentBody] = useState("");
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [filterStatus, setFilterStatus] = useState("all");
@@ -53,7 +67,7 @@ export default function SheetDetail() {
   const projectId = fromProjectId || sheet?.project_id;
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/sheets/${id}`, {
+    fetch(`${BASE_URL}/sheets/${id}`, {
       headers: authHeaders(),
     })
       .then((res) => {
@@ -68,27 +82,56 @@ export default function SheetDetail() {
   }, [id]);
 
   useEffect(() => {
-    fetch(`http://127.0.0.1:8000/sheets/${id}/markers`, {
+    let active = true;
+
+    setMarkers([]);
+    setTargetMarkerId(null);
+    setPageNumber(1);
+    setRenderedPage(null);
+    hasScrolledToMarker.current = false;
+
+    fetch(`${BASE_URL}/sheets/${id}/markers`, {
       headers: authHeaders(),
     })
       .then((res) => {
         if (!res.ok) throw new Error("Failed to load markers");
         return res.json();
       })
-      .then(setMarkers)
+      .then((data) => {
+        if (!active) return;
+
+        setMarkers(data);
+
+        if (targetTaskId != null) {
+          const targetMarker = data.find(
+            (marker) =>
+              marker.task_id != null &&
+              String(marker.task_id) === String(targetTaskId)
+          );
+
+          if (targetMarker) {
+            setPageNumber(targetMarker.page_number);
+            setTargetMarkerId(targetMarker.id);
+          }
+        }
+      })
       .catch(console.error);
-  }, [id]);
+
+    return () => {
+      active = false;
+    };
+  }, [id, targetTaskId]);
 
   useEffect(() => {
     if (!projectId) return;
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/my-role`, {
+    fetch(`${BASE_URL}/projects/${projectId}/my-role`, {
       headers: authHeaders(),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setProjectRole(d?.role || null))
       .catch(() => setProjectRole(null));
 
-    fetch(`http://127.0.0.1:8000/projects/${projectId}/assignees`, {
+    fetch(`${BASE_URL}/projects/${projectId}/assignees`, {
       headers: authHeaders(),
     })
       .then((r) => (r.ok ? r.json() : []))
@@ -96,14 +139,39 @@ export default function SheetDetail() {
       .catch(() => setAssignees([]));
   }, [projectId]);
 
-  const loadComments = (taskId) => {
-    fetch(`http://127.0.0.1:8000/tasks/${taskId}/comments`, {
+  useEffect(() => {
+    if (!showTaskForm || taskMode !== "existing") return;
+
+    let active = true;
+
+    setLoadingEligibleTasks(true);
+    setEligibleTasksError("");
+    setEligibleTasks([]);
+    setExistingTaskId("");
+
+    fetch(`${BASE_URL}/sheets/${id}/eligible-tasks`, {
       headers: authHeaders(),
     })
-      .then((r) => (r.ok ? r.json() : []))
-      .then(setComments)
-      .catch(() => setComments([]));
-  };
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error("Failed to load existing tasks.");
+        }
+        return res.json();
+      })
+      .then((data) => {
+        if (active) setEligibleTasks(data);
+      })
+      .catch((err) => {
+        if (active) setEligibleTasksError(err.message);
+      })
+      .finally(() => {
+        if (active) setLoadingEligibleTasks(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [id, showTaskForm, taskMode]);
 
   const handlePageClick = (e) => {
     if (!placingMarker || !pageWrapperRef.current) return;
@@ -111,20 +179,59 @@ export default function SheetDetail() {
     setPendingClick({
       xNorm: (e.clientX - rect.left) / rect.width,
       yNorm: (e.clientY - rect.top) / rect.height,
+      pageNumber: pageNumber,
     });
+    setTaskMode("new");
+    setTaskFormError("");
     setShowTaskForm(true);
   };
 
+  const handleCloseTaskForm = () => {
+    setShowTaskForm(false);
+    setPlacingMarker(false);
+    setPendingClick(null);
+    setTaskTitle("");
+    setTaskDescription("");
+    setTaskType("");
+    setTaskRoom("");
+    setTaskAssigneeIds([]);
+    setTaskFormError("");
+
+    setTaskMode("new");
+    setEligibleTasks([]);
+    setExistingTaskId("");
+    setLoadingEligibleTasks(false);
+    setEligibleTasksError("");
+  };
+
+
   const handleCreateTaskAndMarker = async () => {
-    if (!taskTitle.trim() || !pendingClick) return;
+    setTaskFormError("");
+
+    if (!taskTitle.trim()) {
+      setTaskFormError("Task title is required.");
+      return;
+    }
+
+    if (!taskRoom.trim()) {
+      setTaskFormError("Room/Location is required.");
+      return;
+    }
+
+    if (!pendingClick) {
+      setTaskFormError("Please select a marker location on the drawing.");
+      return;
+    }
+
     const pid = fromProjectId || sheet?.project_id;
+
     if (!pid) {
-      alert("No project linked");
+      setTaskFormError("No project linked");
       return;
     }
 
     const taskRes = await fetch(
-      `http://127.0.0.1:8000/projects/${pid}/tasks`,
+      `${BASE_URL}/projects/${pid}/tasks`,
       {
         method: "POST",
         headers: authHeaders(true),
@@ -132,9 +239,9 @@ export default function SheetDetail() {
           title: taskTitle,
           description: taskDescription || null,
           type: taskType || null,
-          room_or_location: taskRoom || null,
+          room_or_location: taskRoom.trim(),
           sheet_id: Number(id),
-          assigned_to: taskAssignedTo || null,
+          assignee_ids: taskAssigneeIds,
         }),
       }
     );
@@ -147,12 +254,12 @@ export default function SheetDetail() {
     const task = await taskRes.json();
 
     const markerRes = await fetch(
-      `http://127.0.0.1:8000/sheets/${id}/markers`,
+      `${BASE_URL}/sheets/${id}/markers`,
       {
         method: "POST",
         headers: authHeaders(true),
         body: JSON.stringify({
-          page_number: pageNumber,
+          page_number: pendingClick.pageNumber,
           x_norm: pendingClick.xNorm,
           y_norm: pendingClick.yNorm,
           label: taskTitle,
@@ -169,178 +276,198 @@ export default function SheetDetail() {
       alert(err.detail || "Task created but marker failed");
     }
 
-    setShowTaskForm(false);
-    setPlacingMarker(false);
-    setPendingClick(null);
-    setTaskTitle("");
-    setTaskDescription("");
-    setTaskType("");
-    setTaskRoom("");
-    setTaskAssignedTo("");
+    handleCloseTaskForm();
   };
 
-  const openTaskDetail = async (marker) => {
+
+  const handleLinkExistingTask = async () => {
+    if (linkingMarker) return;
+
+    setTaskFormError("");
+
+    if (!pendingClick) {
+      setTaskFormError(
+        "Please select a marker location on the drawing."
+      );
+      return;
+    }
+
+    if (!existingTaskId) {
+      setTaskFormError("Please select an existing task.");
+      return;
+    }
+
+    const task = eligibleTasks.find(
+      (t) => String(t.id) === String(existingTaskId)
+    );
+
+    if (!task) {
+      setTaskFormError("The selected task is not available.");
+      return;
+    }
+
+    setLinkingMarker(true);
+
+    try {
+      const res = await fetch(
+        `${BASE_URL}/sheets/${id}/markers`,
+        {
+          method: "POST",
+          headers: authHeaders(true),
+          body: JSON.stringify({
+            page_number: pendingClick.pageNumber,
+            x_norm: pendingClick.xNorm,
+            y_norm: pendingClick.yNorm,
+            label: task.title,
+            task_id: task.id,
+          }),
+        }
+      );
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+
+        throw new Error(
+          typeof err.detail === "string"
+            ? err.detail
+            : "Failed to link marker."
+        );
+      }
+
+      const marker = await res.json();
+
+      setMarkers((prev) => [...prev, marker]);
+
+      handleCloseTaskForm();
+
+    } catch (err) {
+      setTaskFormError(
+        err.message || "Failed to link marker."
+      );
+    } finally {
+      setLinkingMarker(false);
+    }
+  };
+
+  const openTaskDetail = (marker) => {
     if (!marker.task_id) {
       alert("This marker has no linked task.");
       return;
     }
-    const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${marker.task_id}`,
-      { headers: authHeaders() }
-    );
-    if (!res.ok) {
-      alert("Failed to load task");
-      return;
-    }
-    const task = await res.json();
-    setSelectedTask({ ...task, markerId: marker.id });
-    setAssignName(task.assigned_to || "");
-    setBeforeFile(null);
-    setAfterFile(null);
-    setCommentBody("");
-    loadComments(task.id);
+
+    setSelectedTask({
+      id: marker.task_id,
+      markerId: marker.id,
+    });
   };
 
-  const saveAssignment = async () => {
-    if (!selectedTask) return;
-    const formData = new FormData();
-    formData.append("assigned_to", assignName);
-    const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${selectedTask.id}`,
-      {
-        method: "PATCH",
-        headers: authHeaders(),
-        body: formData,
-      }
-    );
-    if (res.ok) {
-      const updated = await res.json();
-      setSelectedTask((prev) => ({
-        ...prev,
-        assigned_to: updated.assigned_to,
-      }));
-      alert("Assignment saved");
-    } else {
-      const err = await res.json().catch(() => ({}));
-      alert(err.detail || "Failed to save assignment");
-    }
-  };
+  const handleDeleteMarker = (markerId, taskId, taskCreatorId) => {
+    const marker = markers.find((m) => m.id === markerId);
 
-  const setTaskStatus = async (status) => {
-    if (!selectedTask) return;
-    const formData = new FormData();
-    formData.append("status", status);
-    const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${selectedTask.id}`,
-      {
-        method: "PATCH",
-        headers: authHeaders(),
-        body: formData,
-      }
-    );
-    if (res.ok) {
-      const updated = await res.json();
-      setSelectedTask((prev) => ({
-        ...prev,
-        status: updated.status,
-        closed_by: updated.closed_by,
-        closed_at: updated.closed_at,
-      }));
-      if (status === "Closed") {
-        setSelectedTask(null);
-        alert("Task marked complete.");
-      }
-    } else {
-      const err = await res.json().catch(() => ({}));
-      alert(err.detail || "Failed to update status");
-    }
-  };
-
-  const uploadImage = async (type) => {
-    if (!selectedTask) return;
-    const file = type === "before" ? beforeFile : afterFile;
-    if (!file) {
-      alert(`Select a ${type} image first`);
+    if (
+      !marker ||
+      !canDeleteOwnedRecord(
+        projectRole,
+        marker.created_by_user_id
+      )
+    ) {
       return;
     }
 
-    setUploading(true);
-    const formData = new FormData();
-    formData.append("file", file);
+    const canDeleteAssociatedTask =
+      taskId != null &&
+      canDeleteOwnedRecord(projectRole, taskCreatorId) &&
+      markers
+        .filter((m) => m.task_id === taskId)
+        .every((m) =>
+          canDeleteOwnedRecord(
+            projectRole,
+            m.created_by_user_id
+          )
+        );
 
-    const endpoint =
-      type === "before"
-        ? `http://127.0.0.1:8000/tasks/${selectedTask.id}/before-image`
-        : `http://127.0.0.1:8000/tasks/${selectedTask.id}/after-image`;
+    setDeleteMarkerError("");
+
+    setMarkerToDelete({
+      markerId,
+      taskId,
+      canDeleteAssociatedTask,
+    });
+  };
+
+  const handleCancelMarkerDeletion = () => {
+    if (deletingMarker) return;
+
+    setMarkerToDelete(null);
+    setDeleteMarkerError("");
+  };
+
+  const handleConfirmMarkerDeletion = async (deleteTask = false) => {
+    if (!markerToDelete || deletingMarker) return;
+
+    const { markerId, taskId, canDeleteAssociatedTask } = markerToDelete;
+    if (deleteTask && !canDeleteAssociatedTask) {
+      setDeleteMarkerError(
+        "You do not have permission to delete this task."
+      );
+      return;
+    }
+
+    if (deleteTask && !taskId) {
+      setDeleteMarkerError("This marker has no associated task.");
+      return;
+    }
+
+    if (deleteTask) {
+      const confirmed = window.confirm(
+        "Permanently delete this marker and its associated task? " +
+        "This action cannot be undone."
+      );
+
+      if (!confirmed) return;
+    }
+
+    setDeletingMarker(true);
+    setDeleteMarkerError("");
 
     try {
+      const endpoint = deleteTask
+        ? `${BASE_URL}/tasks/${taskId}`
+        : `${BASE_URL}/markers/${markerId}`;
+
       const res = await fetch(endpoint, {
-        method: "POST",
-        headers: authHeaders(),
-        body: formData,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Upload failed");
-      }
-      const data = await res.json();
-
-      setSelectedTask((prev) => ({
-        ...prev,
-        [type === "before" ? "before_image" : "after_image"]: data.path,
-      }));
-
-      if (type === "before") setBeforeFile(null);
-      else setAfterFile(null);
-    } catch (err) {
-      console.error(err);
-      alert(err.message || `Failed to upload ${type} image`);
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  const postComment = async () => {
-    if (!commentBody.trim() || !selectedTask) return;
-    const res = await fetch(
-      `http://127.0.0.1:8000/tasks/${selectedTask.id}/comments`,
-      {
-        method: "POST",
-        headers: authHeaders(true),
-        body: JSON.stringify({ body: commentBody }),
-      }
-    );
-    if (res.ok) {
-      setCommentBody("");
-      loadComments(selectedTask.id);
-    } else {
-      const err = await res.json().catch(() => ({}));
-      alert(err.detail || "Failed to post comment");
-    }
-  };
-
-  const handleDeleteMarker = async (markerId) => {
-    if (!window.confirm("Delete this marker and its task?")) return;
-
-    const mRes = await fetch(
-      `http://127.0.0.1:8000/markers/${markerId}`,
-      { method: "DELETE", headers: authHeaders() }
-    );
-    if (!mRes.ok) {
-      const err = await mRes.json().catch(() => ({}));
-      alert(err.detail || "Failed to delete marker");
-      return;
-    }
-
-    if (selectedTask?.id) {
-      await fetch(`http://127.0.0.1:8000/tasks/${selectedTask.id}`, {
         method: "DELETE",
         headers: authHeaders(),
       });
-    }
 
-    setMarkers((prev) => prev.filter((m) => m.id !== markerId));
-    setSelectedTask(null);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+
+        throw new Error(
+          typeof err.detail === "string"
+            ? err.detail
+            : "Deletion failed."
+        );
+      }
+
+      setMarkers((prev) =>
+        prev.filter((m) =>
+          deleteTask
+            ? m.task_id !== taskId
+            : m.id !== markerId
+        )
+      );
+
+      setSelectedTask(null);
+      setMarkerToDelete(null);
+
+    } catch (err) {
+      setDeleteMarkerError(
+        err.message || "Deletion failed. Please try again."
+      );
+    } finally {
+      setDeletingMarker(false);
+    }
   };
 
   const handleExportReport = () => {
@@ -351,7 +478,7 @@ export default function SheetDetail() {
   const exportMarkup = async () => {
     setMenuOpen(false);
     const res = await fetch(
-      `http://127.0.0.1:8000/sheets/${id}/export-markup?page=${pageNumber}`,
+      `${BASE_URL}/sheets/${id}/export-markup?page=${pageNumber}`,
       { headers: authHeaders() }
     );
     if (!res.ok) {
@@ -381,7 +508,7 @@ export default function SheetDetail() {
     if (filterPhotos && filterPhotos !== "all") params.set("photos", filterPhotos);
 
     const qs = params.toString();
-    const url = `http://127.0.0.1:8000/projects/${pid}/report${qs ? `?${qs}` : ""}`;
+    const url = `${BASE_URL}/projects/${pid}/report${qs ? `?${qs}` : ""}`;
 
     fetch(url, { headers: authHeaders() })
       .then((res) => {
@@ -401,6 +528,39 @@ export default function SheetDetail() {
         alert(err.message || "Export failed");
       });
   };
+
+  useEffect(() => {
+    if (numPages == null) return;
+
+    if (
+      !Number.isInteger(pageNumber) ||
+      pageNumber < 1 ||
+      pageNumber > numPages
+    ) {
+      setPageNumber(1);
+      setTargetMarkerId(null);
+    }
+  }, [numPages, pageNumber]);
+
+  useEffect(() => {
+    if (
+      targetMarkerId == null ||
+      renderedPage !== pageNumber ||
+      !targetMarkerRef.current ||
+      hasScrolledToMarker.current
+    ) {
+      return;
+    }
+
+    targetMarkerRef.current.scrollIntoView({
+      behavior: "smooth",
+      block: "center",
+      inline: "center",
+    });
+
+    hasScrolledToMarker.current = true;
+  }, [targetMarkerId, renderedPage, pageNumber]);
+
 
   if (loading) return <div className="loading">Loading sheet...</div>;
   if (!sheet) return <div className="loading">Sheet not found</div>;
@@ -458,10 +618,16 @@ export default function SheetDetail() {
               style={{ position: "relative", display: "inline-block" }}
             >
               <Document
-                file={`http://127.0.0.1:8000${sheet.pdf_path}`}
+                file={`${BASE_URL}${sheet.pdf_path}`}
                 onLoadSuccess={({ numPages }) => setNumPages(numPages)}
               >
-                <Page pageNumber={pageNumber} width={900} />
+                <Page
+                  pageNumber={pageNumber}
+                  width={900}
+                  onRenderSuccess={(page) => {
+                    setRenderedPage(page.pageNumber);
+                  }}
+                />
               </Document>
 
               {placingMarker && can(projectRole, "placeMarker") && (
@@ -483,6 +649,7 @@ export default function SheetDetail() {
               {markersOnThisPage.map((m) => (
                 <div
                   key={m.id}
+                  ref={m.id === targetMarkerId ? targetMarkerRef : null}
                   className="marker-pin"
                   title={m.label || "Marker"}
                   onClick={(e) => {
@@ -492,6 +659,14 @@ export default function SheetDetail() {
                   style={{
                     left: `${m.x_norm * 100}%`,
                     top: `${m.y_norm * 100}%`,
+                    ...(m.id === targetMarkerId
+                      ? {
+                        outline: "3px solid #f59e0b",
+                        outlineOffset: "4px",
+                        boxShadow: "0 0 0 8px rgba(245, 158, 11, 0.25)",
+                        zIndex: 5,
+                      }
+                      : {}),
                   }}
                 />
               ))}
@@ -525,384 +700,304 @@ export default function SheetDetail() {
       </div>
 
       {showTaskForm && (
-        <div className="modal-overlay" onClick={() => setShowTaskForm(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Create Task</h3>
-            <input
-              type="text"
-              placeholder="Title (required)"
-              value={taskTitle}
-              onChange={(e) => setTaskTitle(e.target.value)}
-              style={{ width: "100%", marginBottom: "10px" }}
-              autoFocus
-            />
-            <textarea
-              placeholder="Description (optional)"
-              value={taskDescription}
-              onChange={(e) => setTaskDescription(e.target.value)}
-              style={{ width: "100%", marginBottom: "10px", minHeight: "60px" }}
-            />
-            <input
-              type="text"
-              placeholder="Type (e.g. Electrical, Plumbing)"
-              value={taskType}
-              onChange={(e) => setTaskType(e.target.value)}
-              style={{ width: "100%", marginBottom: "10px" }}
-            />
-            <input
-              type="text"
-              placeholder="Room / Location"
-              value={taskRoom}
-              onChange={(e) => setTaskRoom(e.target.value)}
-              style={{ width: "100%", marginBottom: "10px" }}
-            />
-            <label style={{ display: "block", marginBottom: "16px" }}>
-              Assign to
-              <select
-                value={taskAssignedTo}
-                onChange={(e) => setTaskAssignedTo(e.target.value)}
-                style={{ width: "100%", marginTop: "6px" }}
-              >
-                <option value="">Unassigned</option>
-                {assignees.map((a) => (
-                  <option key={a.user_id} value={a.name}>
-                    {a.name} ({a.role})
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div
-              style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}
-            >
-              <button
-                className="btn-secondary"
-                onClick={() => setShowTaskForm(false)}
-              >
-                Cancel
-              </button>
-              <button className="btn-primary" onClick={handleCreateTaskAndMarker}>
-                Create Task
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {selectedTask && (
-        <div className="modal-overlay" onClick={() => setSelectedTask(null)}>
+        <div
+          className="modal-overlay"
+          onClick={linkingMarker ? undefined : handleCloseTaskForm}
+        >
           <div
             className="modal"
             onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: "480px", maxHeight: "90vh", overflowY: "auto" }}
           >
-            <h3>
-              #{selectedTask.task_number} {selectedTask.title}
-            </h3>
-            <p>
-              <strong>Status:</strong> {selectedTask.status}
-            </p>
-            {selectedTask.description && <p>{selectedTask.description}</p>}
-            {selectedTask.type && (
-              <p>
-                <strong>Type:</strong> {selectedTask.type}
-              </p>
-            )}
-            {selectedTask.room_or_location && (
-              <p>
-                <strong>Location:</strong> {selectedTask.room_or_location}
-              </p>
-            )}
-            {selectedTask.assigned_to && (
-              <p>
-                <strong>Assigned to:</strong> {selectedTask.assigned_to}
-              </p>
-            )}
-            {selectedTask.status === "Closed" && selectedTask.closed_by && (
-              <p>
-                <strong>Closed by:</strong> {selectedTask.closed_by}
-                {selectedTask.closed_at
-                  ? ` (${new Date(selectedTask.closed_at).toLocaleString()})`
-                  : ""}
-              </p>
-            )}
+            <h3>Add Marker</h3>
 
-            {can(projectRole, "assign") && (
-              <div
-                style={{
-                  margin: "12px 0",
-                  borderTop: "1px solid #e2e8f0",
-                  paddingTop: "12px",
-                }}
-              >
-                <label
-                  style={{
-                    fontWeight: 600,
-                    display: "block",
-                    marginBottom: "6px",
-                  }}
-                >
-                  Assigned to
-                </label>
-                <div style={{ display: "flex", gap: "8px" }}>
-                  <select
-                    value={assignName}
-                    onChange={(e) => setAssignName(e.target.value)}
-                    style={{
-                      flex: 1,
-                      padding: "8px",
-                      borderRadius: "6px",
-                      border: "1px solid #cbd5e1",
-                    }}
-                  >
-                    <option value="">Unassigned</option>
-                    {assignees.map((a) => (
-                      <option key={a.user_id} value={a.name}>
-                        {a.name} ({a.role})
-                      </option>
-                    ))}
-                  </select>
-                  <button className="btn-secondary" onClick={saveAssignment}>
-                    Save
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {can(projectRole, "uploadPhoto") && (
-              <>
-                <div
-                  style={{
-                    margin: "16px 0",
-                    borderTop: "1px solid #e2e8f0",
-                    paddingTop: "12px",
-                  }}
-                >
-                  <label
-                    style={{
-                      fontWeight: 600,
-                      display: "block",
-                      marginBottom: "6px",
-                    }}
-                  >
-                    Before photo
-                  </label>
-                  {selectedTask.before_image ? (
-                    <img
-                      src={`http://127.0.0.1:8000${selectedTask.before_image}`}
-                      alt="Before"
-                      style={{
-                        width: "100%",
-                        maxHeight: "180px",
-                        objectFit: "cover",
-                        borderRadius: "8px",
-                        marginBottom: "8px",
-                      }}
-                    />
-                  ) : (
-                    <p
-                      style={{
-                        color: "#94a3b8",
-                        fontSize: "13px",
-                        marginBottom: "8px",
-                      }}
-                    >
-                      No before photo yet
-                    </p>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setBeforeFile(e.target.files[0])}
-                    style={{ width: "100%", marginBottom: "6px" }}
-                  />
-                  <button
-                    className="btn-secondary"
-                    disabled={!beforeFile || uploading}
-                    onClick={() => uploadImage("before")}
-                    style={{ width: "100%" }}
-                  >
-                    {uploading ? "Uploading…" : "Upload Before Photo"}
-                  </button>
-                </div>
-
-                <div
-                  style={{
-                    margin: "16px 0",
-                    borderTop: "1px solid #e2e8f0",
-                    paddingTop: "12px",
-                  }}
-                >
-                  <label
-                    style={{
-                      fontWeight: 600,
-                      display: "block",
-                      marginBottom: "6px",
-                    }}
-                  >
-                    After photo
-                  </label>
-                  {selectedTask.after_image ? (
-                    <img
-                      src={`http://127.0.0.1:8000${selectedTask.after_image}`}
-                      alt="After"
-                      style={{
-                        width: "100%",
-                        maxHeight: "180px",
-                        objectFit: "cover",
-                        borderRadius: "8px",
-                        marginBottom: "8px",
-                      }}
-                    />
-                  ) : (
-                    <p
-                      style={{
-                        color: "#94a3b8",
-                        fontSize: "13px",
-                        marginBottom: "8px",
-                      }}
-                    >
-                      No after photo yet
-                    </p>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setAfterFile(e.target.files[0])}
-                    style={{ width: "100%", marginBottom: "6px" }}
-                  />
-                  <button
-                    className="btn-secondary"
-                    disabled={!afterFile || uploading}
-                    onClick={() => uploadImage("after")}
-                    style={{ width: "100%" }}
-                  >
-                    {uploading ? "Uploading…" : "Upload After Photo"}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {!can(projectRole, "uploadPhoto") && (
-              <>
-                {selectedTask.before_image && (
-                  <img
-                    src={`http://127.0.0.1:8000${selectedTask.before_image}`}
-                    alt="Before"
-                    style={{
-                      width: "100%",
-                      maxHeight: "160px",
-                      objectFit: "cover",
-                      borderRadius: "8px",
-                      marginTop: "12px",
-                    }}
-                  />
-                )}
-                {selectedTask.after_image && (
-                  <img
-                    src={`http://127.0.0.1:8000${selectedTask.after_image}`}
-                    alt="After"
-                    style={{
-                      width: "100%",
-                      maxHeight: "160px",
-                      objectFit: "cover",
-                      borderRadius: "8px",
-                      marginTop: "12px",
-                    }}
-                  />
-                )}
-              </>
-            )}
-
-            {/* Comments */}
             <div
               style={{
-                marginTop: 16,
-                borderTop: "1px solid #e2e8f0",
-                paddingTop: 12,
+                display: "flex",
+                gap: "10px",
+                marginBottom: "16px",
               }}
             >
-              <h4 style={{ margin: "0 0 8px" }}>Comments</h4>
-              {comments.length === 0 ? (
-                <p style={{ color: "#94a3b8", fontSize: 13 }}>No comments yet.</p>
-              ) : (
-                comments.map((c) => (
-                  <div key={c.id} style={{ marginBottom: 10, fontSize: 14 }}>
-                    <strong>{c.author_name}</strong>{" "}
-                    <small style={{ color: "#64748b" }}>
-                      {c.created_at
-                        ? new Date(c.created_at).toLocaleString()
-                        : ""}
-                    </small>
-                    <div>{c.body}</div>
-                  </div>
-                ))
-              )}
-              {can(projectRole, "comment") && (
-                <>
-                  <textarea
-                    value={commentBody}
-                    onChange={(e) => setCommentBody(e.target.value)}
-                    rows={2}
-                    style={{ width: "100%", marginTop: 8 }}
-                    placeholder="Add a comment..."
-                  />
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    style={{ marginTop: 8 }}
-                    onClick={postComment}
-                  >
-                    Post
-                  </button>
-                </>
-              )}
+              <button
+                className={
+                  taskMode === "new" ? "btn-primary" : "btn-secondary"
+                }
+                disabled={linkingMarker}
+                onClick={() => {
+                  setTaskMode("new");
+                  setTaskFormError("");
+                }}
+                style={{ flex: 1 }}
+              >
+                Create New Task
+              </button>
+
+              <button
+                className={
+                  taskMode === "existing" ? "btn-primary" : "btn-secondary"
+                }
+                disabled={linkingMarker}
+                onClick={() => {
+                  setTaskMode("existing");
+                  setTaskFormError("");
+                }}
+                style={{ flex: 1 }}
+              >
+                Link Existing Task
+              </button>
             </div>
+
+            {taskFormError && (
+              <p
+                role="alert"
+                style={{ color: "#dc2626", marginBottom: "12px" }}
+              >
+                {taskFormError}
+              </p>
+            )}
+
+            {taskMode === "new" ? (
+              <>
+                <input
+                  type="text"
+                  placeholder="Title (required)"
+                  value={taskTitle}
+                  onChange={(e) => setTaskTitle(e.target.value)}
+                  style={{ width: "100%", marginBottom: "10px" }}
+                  autoFocus
+                />
+
+                <textarea
+                  placeholder="Description (optional)"
+                  value={taskDescription}
+                  onChange={(e) => setTaskDescription(e.target.value)}
+                  style={{
+                    width: "100%",
+                    marginBottom: "10px",
+                    minHeight: "60px",
+                  }}
+                />
+
+                <input
+                  type="text"
+                  placeholder="Type (e.g. Electrical, Plumbing)"
+                  value={taskType}
+                  onChange={(e) => setTaskType(e.target.value)}
+                  style={{ width: "100%", marginBottom: "10px" }}
+                />
+
+                <input
+                  type="text"
+                  placeholder="Room/Location (required)"
+                  value={taskRoom}
+                  onChange={(e) => setTaskRoom(e.target.value)}
+                  style={{ width: "100%", marginBottom: "10px" }}
+                />
+
+                {can(projectRole, "assign") && (
+                  <AssigneeSelector
+                    assignees={getAssignableUsers(projectRole, assignees)}
+                    selectedIds={taskAssigneeIds}
+                    onChange={setTaskAssigneeIds}
+                    label="Assign to (optional)"
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <p style={{ marginBottom: "12px", fontSize: "14px" }}>
+                  Select an existing task associated with this drawing.
+                  Only tasks without markers are available.
+                </p>
+
+                {loadingEligibleTasks ? (
+                  <p>Loading existing tasks...</p>
+                ) : eligibleTasksError ? (
+                  <p role="alert" style={{ color: "#dc2626" }}>
+                    {eligibleTasksError}
+                  </p>
+                ) : eligibleTasks.length === 0 ? (
+                  <p>No eligible tasks are available for this drawing.</p>
+                ) : (
+                  <label
+                    style={{ display: "block", marginBottom: "16px" }}
+                  >
+                    Existing task
+
+                    <select
+                      value={existingTaskId}
+                      disabled={linkingMarker}
+                      onChange={(e) => {
+                        setExistingTaskId(e.target.value);
+                        setTaskFormError("");
+                      }}
+                      style={{ width: "100%", marginTop: "6px" }}
+                    >
+                      <option value="">Select a task</option>
+
+                      {eligibleTasks.map((task) => (
+                        <option key={task.id} value={task.id}>
+                          #{task.task_number} - {task.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <p style={{ fontSize: "13px", marginBottom: "16px" }}>
+                  Linking a marker will not change the existing task's
+                  information, assignment, status, photos or comments.
+                </p>
+              </>
+            )}
 
             <div
               style={{
                 display: "flex",
                 gap: "10px",
                 justifyContent: "flex-end",
-                marginTop: "16px",
-                flexWrap: "wrap",
               }}
             >
               <button
                 className="btn-secondary"
-                onClick={() => setSelectedTask(null)}
+                disabled={linkingMarker}
+                onClick={handleCloseTaskForm}
               >
-                Close
+                Cancel
               </button>
-              {can(projectRole, "deleteTask") && (
+
+              {taskMode === "new" ? (
                 <button
-                  className="btn-secondary"
-                  onClick={() => handleDeleteMarker(selectedTask.markerId)}
+                  className="btn-primary"
+                  onClick={handleCreateTaskAndMarker}
                 >
-                  Delete Marker
+                  Create Task
+                </button>
+              ) : (
+                <button
+                  className="btn-primary"
+                  onClick={handleLinkExistingTask}
+                  disabled={
+                    linkingMarker ||
+                    loadingEligibleTasks ||
+                    !!eligibleTasksError ||
+                    !existingTaskId
+                  }
+                >
+                  {linkingMarker ? "Linking..." : "Link Marker"}
                 </button>
               )}
-              {can(projectRole, "readyForReview") &&
-                selectedTask.status !== "Closed" &&
-                selectedTask.status !== "Ready for Review" && (
-                  <button
-                    className="btn-secondary"
-                    onClick={() => setTaskStatus("Ready for Review")}
-                  >
-                    Ready for Review
-                  </button>
-                )}
-              {can(projectRole, "closeTask") &&
-                selectedTask.status !== "Closed" && (
-                  <button
-                    className="btn-primary"
-                    onClick={() => setTaskStatus("Closed")}
-                  >
-                    Mark Complete
-                  </button>
-                )}
             </div>
           </div>
         </div>
+      )}
+
+      {markerToDelete && (
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 9999 }}
+          onClick={
+            deletingMarker ? undefined : handleCancelMarkerDeletion
+          }
+        >
+          <div
+            className="modal"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3>Delete Marker</h3>
+
+            <p style={{ marginBottom: "16px" }}>
+              What would you like to remove?
+            </p>
+
+            {deleteMarkerError && (
+              <p
+                role="alert"
+                style={{
+                  color: "#dc2626",
+                  marginBottom: "12px",
+                }}
+              >
+                {deleteMarkerError}
+              </p>
+            )}
+
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+              }}
+            >
+              <button
+                className="btn-secondary"
+                disabled={deletingMarker}
+                onClick={() => handleConfirmMarkerDeletion(false)}
+              >
+                Remove Marker Only
+              </button>
+
+              <p style={{ fontSize: "13px", marginBottom: "10px" }}>
+                Remove the marker from the drawing while keeping
+                the task, photos, comments, assignment and status.
+                You can attach another marker to this task later.
+              </p>
+
+              {markerToDelete.canDeleteAssociatedTask && (
+                <>
+                  <button
+                    className="btn-primary"
+                    disabled={deletingMarker}
+                    onClick={() => handleConfirmMarkerDeletion(true)}
+                    style={{
+                      backgroundColor: "#dc2626",
+                      color: "#ffffff",
+                    }}
+                  >
+                    Delete Marker and Task
+                  </button>
+
+                  <p style={{ fontSize: "13px", marginBottom: "10px" }}>
+                    Permanently delete the marker and its associated
+                    task information. This action cannot be undone.
+                  </p>
+                </>
+              )}
+
+              {deletingMarker && (
+                <p role="status">Deleting...</p>
+              )}
+
+              <button
+                className="btn-secondary"
+                disabled={deletingMarker}
+                onClick={handleCancelMarkerDeletion}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+
+      {selectedTask && (
+        <TaskDetailsModal
+          key={selectedTask.id}
+          taskId={selectedTask.id}
+          markerId={selectedTask.markerId}
+          projectRole={projectRole}
+          assignees={assignees}
+          onClose={() => setSelectedTask(null)}
+          onDeleteMarker={handleDeleteMarker}
+          canDeleteCurrentMarker={markers.some(
+            (m) =>
+              m.id === selectedTask.markerId &&
+              canDeleteOwnedRecord(
+                projectRole,
+                m.created_by_user_id
+              )
+          )}
+        />
       )}
 
       {showExportModal && (
@@ -937,8 +1032,6 @@ export default function SheetDetail() {
               style={{ width: "100%", marginBottom: "12px", padding: "8px" }}
             >
               <option value="all">All</option>
-              <option value="open">Open (not completed)</option>
-              <option value="completed">Completed only</option>
               <option value="Open">Open</option>
               <option value="Ready for Review">Ready for Review</option>
               <option value="Closed">Closed</option>
