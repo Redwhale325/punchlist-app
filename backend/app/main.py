@@ -2,6 +2,7 @@ import os
 import shutil
 import secrets
 import io
+import json
 from datetime import datetime, date, timedelta
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,6 +25,7 @@ from app.models.sheet import Sheet
 from app.models.marker import Marker
 from app.models.project import Project
 from app.models.task import Task
+from app.models.task_assignment import TaskAssignment
 from app.models.user import User
 from app.models.project_member import ProjectMember
 from app.models.comment import Comment
@@ -416,6 +418,14 @@ def create_project(
     project_name = project.project_name.strip()
     if not project_name:
         raise HTTPException(status_code=400, detail="Project name cannot be empty")
+    
+    # Validate project date range
+    if ( project.start_date is not None and project.expected_end_date is not None and project.expected_end_date < project.start_date ):
+        raise HTTPException(
+            status_code=400,
+            detail="Expected end date cannot be earlier than the start date",
+            )
+    
     new_project = Project(
         project_name=project_name,
         description=project.description,
@@ -947,6 +957,17 @@ async def create_sheet(
 
     pdf_path = None
     if file and file.filename:
+
+        # Validate the file extension
+        if not file.filename.lower().endswith(".pdf"):
+            raise HTTPException( status_code=400, detail="Only PDF files are allowed for drawing sheets.",)
+
+        # Check the PDF file signature
+        header = await file.read(5)
+        await file.seek(0)
+        if header != b"%PDF-":
+            raise HTTPException(status_code=400, detail="The uploaded file is not a valid PDF.",)
+        
         filename = f"{name.replace(' ', '_').lower()}_{file.filename}"
         save_path = os.path.join("uploads", filename)
         with open(save_path, "wb") as buffer:
@@ -1080,6 +1101,52 @@ def export_marked_drawing(
 
 
 # ---------- Markers ----------
+def validate_marker_task(
+    task_id: int,
+    sheet: Sheet,
+    current_user: User,
+    role: str,
+    db: Session,
+    marker_id: Optional[int] = None,
+):
+    task = (
+        db.query(Task)
+        .filter(Task.id == task_id)
+        .with_for_update()
+        .first()
+    )
+
+    if not task:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found"
+        )
+
+    if task.project_id != sheet.project_id or task.sheet_id != sheet.id:
+        raise HTTPException(
+            status_code=400,
+            detail="Task does not belong to this drawing."
+        )
+
+    if role == "contractor" and task.created_by_user_id != current_user.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only place markers for tasks you created."
+        )
+
+    query = db.query(Marker).filter(Marker.task_id == task_id)
+
+    if marker_id is not None:
+        query = query.filter(Marker.id != marker_id)
+
+    if query.first():
+        raise HTTPException(
+            status_code=409,
+            detail="This task already has a marker."
+        )
+
+    return task
+
 class MarkerCreate(BaseModel):
     page_number: int
     x_norm: float
@@ -1137,8 +1204,23 @@ def create_marker(
     role = get_project_role(current_user, sheet.project_id, db)
     if role is None:
         raise HTTPException(status_code=403, detail="Not a member of this project")
-    if role not in ("admin", "manager", "contractor", "subcontractor"):
-        raise HTTPException(status_code=403, detail="Not allowed to place markers")
+    if role not in ("admin", "manager", "reviewer", "contractor"):
+        raise HTTPException(status_code=403,detail="Not allowed to place markers")
+    
+    if marker.page_number < 1:
+        raise HTTPException(status_code=400, detail="Invalid page number.")
+    
+    if not (0 <= marker.x_norm <= 1 and 0 <= marker.y_norm <= 1):
+        raise HTTPException(status_code=400,detail="Invalid marker coordinates.")
+    
+    if marker.task_id is not None:
+        validate_marker_task(
+            marker.task_id,
+            sheet,
+            current_user,
+            role,
+            db
+        )
 
     new_marker = Marker(
         sheet_id=sheet_id,
@@ -1168,10 +1250,25 @@ def update_marker(
     if not sheet or sheet.project_id is None:
         raise HTTPException(status_code=400, detail="Invalid sheet")
     role = get_project_role(current_user, sheet.project_id, db)
-    if role not in ("admin", "manager", "contractor", "subcontractor"):
+    
+    if role not in ("admin", "manager", "reviewer", "contractor"):
         raise HTTPException(status_code=403, detail="Not allowed to update markers")
+    
     if data.task_id is not None:
+        if marker.task_id is not None and marker.task_id != data.task_id:
+            raise HTTPException(status_code=400, detail="This marker is already linked to another task.")
+        
+        validate_marker_task(
+            data.task_id,
+            sheet,
+            current_user,
+            role,
+            db,
+            marker_id=marker.id
+        )
+
         marker.task_id = data.task_id
+    
     db.commit()
     return {"status": "updated"}
 
@@ -1199,16 +1296,158 @@ def delete_marker(
 
 
 # ---------- Tasks ----------
+def validate_task_assignees(
+    project_id: int,
+    user_ids: List[int],
+    db: Session
+):
+    # Remove duplicate user IDs
+    unique_ids = list(dict.fromkeys(user_ids))
+
+    if not unique_ids:
+        return []
+
+    members = (
+        db.query(ProjectMember)
+        .filter(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id.in_(unique_ids),
+            ProjectMember.role.in_(
+                ["contractor", "subcontractor", "manager"]
+            )
+        )
+        .all()
+    )
+
+    valid_ids = {member.user_id for member in members}
+
+    if any(user_id not in valid_ids for user_id in unique_ids):
+        raise HTTPException(
+            status_code=400,
+            detail="One or more selected users are not eligible assignees for this project."
+        )
+
+    return unique_ids
+
+def get_task_assignees(task_id: int, db: Session):
+    rows = (
+        db.query(User)
+        .join(
+            TaskAssignment,
+            TaskAssignment.user_id == User.user_id
+        )
+        .filter(TaskAssignment.task_id == task_id)
+        .order_by(User.name, User.user_id)
+        .all()
+    )
+
+    return [
+        {
+            "user_id": user.user_id,
+            "name": user.name
+        }
+        for user in rows
+    ]
+    
+def replace_task_assignments(
+    task: Task,
+    user_ids: List[int],
+    db: Session
+):
+    valid_ids = validate_task_assignees(
+        task.project_id,
+        user_ids,
+        db
+    )
+
+    db.query(TaskAssignment).filter(
+        TaskAssignment.task_id == task.id
+    ).delete(synchronize_session=False)
+
+    for user_id in valid_ids:
+        db.add(
+            TaskAssignment(
+                task_id=task.id,
+                user_id=user_id
+            )
+        )
+
+    # Temporarily maintain the existing assigned_to field
+    users = (
+        db.query(User)
+        .filter(User.user_id.in_(valid_ids))
+        .order_by(User.name, User.user_id)
+        .all()
+    ) if valid_ids else []
+
+    task.assigned_to = (
+        ", ".join(user.name for user in users)
+        if users else None
+    )
+
+    db.flush()
+
+def resolve_legacy_assignee(
+    project_id: int,
+    assigned_to: Optional[str],
+    db: Session
+):
+    if not assigned_to or not assigned_to.strip():
+        return []
+
+    users = (
+        db.query(User)
+        .join(
+            ProjectMember,
+            ProjectMember.user_id == User.user_id
+        )
+        .filter(
+            ProjectMember.project_id == project_id,
+            ProjectMember.role.in_(
+                ["contractor", "subcontractor", "manager"]
+            ),
+            User.name == assigned_to.strip()
+        )
+        .all()
+    )
+
+    if len(users) != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to uniquely identify the selected assignee."
+        )
+
+    return [users[0].user_id]
+
+def can_edit_task_details(task: Task, current_user: User, role: str) -> bool:
+    if role in ("admin", "manager", "reviewer"):
+        return True
+
+    if role == "contractor":
+        return task.created_by_user_id == current_user.user_id
+
+    return False
+
 class TaskCreate(BaseModel):
     title: str
     description: Optional[str] = None
     type: Optional[str] = None
     room_or_location: Optional[str] = None
     sheet_id: Optional[int] = None
-    created_by: Optional[str] = None
+    # created_by: Optional[str] = None
     assigned_to: Optional[str] = None
-
-
+    assignee_ids: Optional[List[int]] = None
+    
+class TaskDetailsUpdate(BaseModel):
+    title: str
+    description: Optional[str] = None
+    type: Optional[str] = None
+    room_or_location: str
+    
+class TaskAssigneeOut(BaseModel):
+    user_id: int
+    name: str
+    
 class TaskOut(BaseModel):
     id: int
     project_id: int
@@ -1220,7 +1459,10 @@ class TaskOut(BaseModel):
     room_or_location: Optional[str] = None
     sheet_id: Optional[int] = None
     created_by: Optional[str] = None
+    created_by_user_id: Optional[int] = None
+    can_edit_details: bool = False
     assigned_to: Optional[str] = None
+    assignees: List[TaskAssigneeOut] = Field(default_factory=list)
     before_image: Optional[str] = None
     after_image: Optional[str] = None
     closed_by: Optional[str] = None
@@ -1229,7 +1471,86 @@ class TaskOut(BaseModel):
 
     class Config:
         from_attributes = True
+        
+def build_task_response(
+    task: Task,
+    current_user: User,
+    role: str,
+    db: Session
+):
+    return TaskOut.model_validate(task).model_copy(
+        update={
+            "assignees": [
+                TaskAssigneeOut(**assignee)
+                for assignee in get_task_assignees(
+                    task.id,
+                    db
+                )
+            ],
+            "can_edit_details": can_edit_task_details(
+                task,
+                current_user,
+                role
+            )
+        }
+    )
+    
+@app.get("/sheets/{sheet_id}/eligible-tasks", response_model=List[TaskOut])
+def list_eligible_tasks(
+    sheet_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
 
+    if not sheet:
+        raise HTTPException(
+            status_code=404,
+            detail="Sheet not found"
+        )
+
+    if sheet.project_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Sheet not linked to a project"
+        )
+
+    role = get_project_role(current_user, sheet.project_id, db)
+
+    if role not in ("admin", "manager", "reviewer", "contractor"):
+        raise HTTPException(
+            status_code=403,
+            detail="Not allowed to place markers"
+        )
+
+    linked_task_ids = db.query(Marker.task_id).filter(
+        Marker.task_id.isnot(None)
+    )
+
+    query = db.query(Task).filter(
+        Task.project_id == sheet.project_id,
+        Task.sheet_id == sheet_id,
+        ~Task.id.in_(linked_task_ids)
+    )
+
+    if role == "contractor":
+        query = query.filter(
+            Task.created_by_user_id == current_user.user_id
+        )
+
+    tasks = query.order_by(
+        Task.task_number.desc()
+    ).all()
+
+    return [
+        build_task_response(
+            task,
+            current_user,
+            role,
+            db
+        )
+        for task in tasks
+    ]
 
 @app.get("/projects/{project_id}/tasks", response_model=List[TaskOut])
 def list_project_tasks(
@@ -1237,12 +1558,27 @@ def list_project_tasks(
     auth=Depends(require_project_member),
     db: Session = Depends(get_db),
 ):
-    return (
+    tasks = (
         db.query(Task)
         .filter(Task.project_id == project_id)
         .order_by(Task.task_number.desc())
         .all()
     )
+
+    return [
+        TaskOut.model_validate(task).model_copy(
+            update={
+                "assignees": [
+                    TaskAssigneeOut(**assignee)
+                    for assignee in get_task_assignees(
+                        task.id,
+                        db
+                    )
+                ]
+            }
+        )
+        for task in tasks
+    ]
 
 
 @app.post("/projects/{project_id}/tasks", response_model=TaskOut, status_code=201)
@@ -1258,6 +1594,35 @@ def create_task(
     if role not in ("admin", "manager", "contractor", "subcontractor"):
         raise HTTPException(status_code=403, detail="Not allowed to create tasks")
 
+    # Validate required task information
+    if not task.title.strip():
+        raise HTTPException(status_code=400, detail="Task title is required.")
+    
+    if not task.room_or_location or not task.room_or_location.strip():
+        raise HTTPException(status_code=400, detail="Room/Location is required.")
+
+    # Validate required drawing sheet association
+    if task.sheet_id is None:
+        raise HTTPException(status_code=400,detail="Drawing sheet is required.")
+    
+    sheet = db.query(Sheet).filter(
+        Sheet.id == task.sheet_id
+    ).first()
+    
+    if not sheet:
+        raise HTTPException(status_code=404,detail="Drawing sheet not found.")
+    
+    if sheet.project_id != project_id:
+        raise HTTPException(status_code=400,detail="Drawing sheet does not belong to this project.")
+    
+        # Resolve task assignments
+    if task.assignee_ids is not None:
+        assignee_ids = task.assignee_ids
+    else:
+        assignee_ids = resolve_legacy_assignee(project_id, task.assigned_to, db)
+    
+    assignee_ids = validate_task_assignees(project_id, assignee_ids, db)
+    
     last = (
         db.query(Task)
         .filter(Task.project_id == project_id)
@@ -1268,19 +1633,41 @@ def create_task(
     new_task = Task(
         project_id=project_id,
         task_number=next_number,
-        title=task.title,
+        title=task.title.strip(),
         description=task.description,
         type=task.type,
-        room_or_location=task.room_or_location,
+        room_or_location=task.room_or_location.strip(),
         sheet_id=task.sheet_id,
-        created_by=task.created_by or current_user.name,
-        assigned_to=task.assigned_to,
+        created_by=current_user.name,
+        created_by_user_id=current_user.user_id,
+        assigned_to=None,
         status="Open",
-    )
-    db.add(new_task)
-    db.commit()
+        )
+
+    try:
+        db.add(new_task)
+        db.flush()
+
+        replace_task_assignments(
+            new_task,
+            assignee_ids,
+            db
+        )
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(new_task)
-    return new_task
+
+    return build_task_response(
+        new_task,
+        current_user,
+        role,
+        db
+    )
 
 
 @app.get("/tasks/{task_id}", response_model=TaskOut)
@@ -1295,7 +1682,74 @@ def get_task(
     role = get_project_role(current_user, task.project_id, db)
     if role is None:
         raise HTTPException(status_code=403, detail="Not a member of this project")
-    return task
+    
+    return build_task_response(
+        task,
+        current_user,
+        role,
+        db
+    )
+
+@app.patch("/tasks/{task_id}/details", response_model=TaskOut)
+def update_task_details(
+    task_id: int,
+    data: TaskDetailsUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    task = db.query(Task).filter(Task.id == task_id).first()
+
+    if not task:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found"
+        )
+
+    role = get_project_role(
+        current_user, task.project_id, db
+    )
+
+    if role is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Not a member of this project"
+        )
+
+    if not can_edit_task_details(task, current_user, role):
+        raise HTTPException(
+            status_code=403,
+            detail="Not allowed to edit this task"
+        )
+
+    title = data.title.strip()
+    location = data.room_or_location.strip()
+
+    if not title:
+        raise HTTPException(
+            status_code=400,
+            detail="Task title is required."
+        )
+
+    if not location:
+        raise HTTPException(
+            status_code=400,
+            detail="Room/Location is required."
+        )
+
+    task.title = title
+    task.description = (data.description or "").strip() or None
+    task.type = (data.type or "").strip() or None
+    task.room_or_location = location
+
+    db.commit()
+    db.refresh(task)
+    
+    return build_task_response(
+        task,
+        current_user,
+        role,
+        db
+    )
 
 
 @app.patch("/tasks/{task_id}")
@@ -1303,6 +1757,7 @@ def update_task(
     task_id: int,
     status: Optional[str] = Form(None),
     assigned_to: Optional[str] = Form(None),
+    assignee_ids: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1314,12 +1769,48 @@ def update_task(
     if role is None:
         raise HTTPException(status_code=403, detail="Not a member of this project")
 
-    if assigned_to is not None:
+    if assignee_ids is not None or assigned_to is not None:
         if role not in ("admin", "manager"):
             raise HTTPException(
-                status_code=403, detail="Only admin/manager can assign tasks"
+                status_code=403,
+                detail="Only admin/manager can assign tasks"
             )
-        task.assigned_to = assigned_to.strip() or None
+
+        if assignee_ids is not None:
+            try:
+                selected_ids = json.loads(assignee_ids)
+            except (json.JSONDecodeError, TypeError):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid assignee list."
+                )
+
+            if not isinstance(selected_ids, list) or any(
+                type(user_id) is not int
+                for user_id in selected_ids
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Assignee IDs must be a list of integers."
+                )
+
+        else:
+            selected_ids = resolve_legacy_assignee(
+                task.project_id,
+                assigned_to,
+                db
+            )
+
+        # Lock the task while replacing its assignments
+        db.query(Task).filter(
+            Task.id == task_id
+        ).with_for_update().one()
+
+        replace_task_assignments(
+            task,
+            selected_ids,
+            db
+        )
 
     if status is not None:
         if status == "Closed":
@@ -1355,12 +1846,19 @@ def update_task(
                 task.closed_by = None
                 task.closed_at = None
 
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(task)
+
     return {
         "id": task.id,
         "status": task.status,
         "assigned_to": task.assigned_to,
+        "assignees": get_task_assignees(task.id, db),
         "closed_by": task.closed_by,
         "closed_at": task.closed_at,
     }
@@ -1444,11 +1942,15 @@ def list_punchlist(
     status: Optional[str] = None,
     type: Optional[str] = None,
     assigned_to: Optional[str] = None,
+    assignee_id: Optional[int] = None,
+    sheet_id: Optional[int] = None,
     q: Optional[str] = None,
     auth=Depends(require_project_member),
     db: Session = Depends(get_db),
 ):
     query = db.query(Task).filter(Task.project_id == project_id)
+    if sheet_id is not None:
+        query = query.filter(Task.sheet_id == sheet_id)
 
     if status and status.lower() not in ("all", ""):
         s = status.lower()
@@ -1463,16 +1965,32 @@ def list_punchlist(
 
     if type and type.strip() and type.lower() != "all":
         query = query.filter(Task.type.ilike(f"%{type.strip()}%"))
+        
+    if assignee_id is not None:
+        assigned_task_ids = (
+            db.query(TaskAssignment.task_id)
+            .filter(
+                TaskAssignment.user_id == assignee_id
+            )
+        )
 
-    if assigned_to and assigned_to.strip() and assigned_to.lower() != "all":
-        query = query.filter(Task.assigned_to.ilike(f"%{assigned_to.strip()}%"))
+        query = query.filter(
+            Task.id.in_(assigned_task_ids)
+        )
+
+    elif assigned_to and assigned_to.strip() and assigned_to.lower() != "all":
+        query = query.filter(
+            Task.assigned_to.ilike(
+                f"%{assigned_to.strip()}%"
+            )
+        )
 
     if q and q.strip():
         term = f"%{q.strip()}%"
         query = query.filter(
             (Task.title.ilike(term))
-            | (Task.description.ilike(term))
-            | (Task.room_or_location.ilike(term))
+            (Task.description.ilike(term))
+            (Task.room_or_location.ilike(term))
         )
 
     tasks = query.order_by(Task.task_number.desc()).all()
@@ -1481,10 +1999,19 @@ def list_punchlist(
         marker = db.query(Marker).filter(Marker.task_id == t.id).first()
         sheet_name = None
         page_number = None
-        if marker:
-            sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
+
+        # Retrieve the drawing independently of the marker
+        if t.sheet_id is not None:
+            sheet = db.query(Sheet).filter(
+                Sheet.id == t.sheet_id,
+                Sheet.project_id == project_id
+            ).first()
             sheet_name = sheet.name if sheet else None
+
+        # Retrieve the page number if a marker exists    
+        if marker and marker.sheet_id == t.sheet_id:
             page_number = marker.page_number
+
         result.append(
             {
                 "id": t.id,
@@ -1498,6 +2025,7 @@ def list_punchlist(
                 "sheet_name": sheet_name,
                 "page_number": page_number,
                 "assigned_to": t.assigned_to,
+                "assignees": get_task_assignees(t.id, db),
                 "before_image": t.before_image,
                 "after_image": t.after_image,
                 "closed_by": t.closed_by,

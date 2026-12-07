@@ -16,6 +16,8 @@ export default function Home() {
   const [newSheetFile, setNewSheetFile] = useState(null);
   const [showModal, setShowModal] = useState(false);
   const [creatingSheet, setCreatingSheet] = useState(false);
+  const [sheetFormError, setSheetFormError] = useState("");
+
 
   // Project dashboard functionality
   const [projects, setProjects] = useState([]);
@@ -68,10 +70,25 @@ export default function Home() {
   const filteredSheets = sheets.filter((sheet) =>
     sheet.name.toLowerCase().includes(search.toLowerCase())
   );
+  
+  const handleCloseSheetModal = () => {
+    if (creatingSheet) return;
+    setNewSheetName("");
+    setNewSheetFile(null);
+    setSheetFormError("");
+    setShowModal(false);
+  };
 
   // Existing sheet creation and optional PDF upload
   const handleCreateSheet = async () => {
     if (!newSheetName.trim() || creatingSheet) return;
+    
+    setSheetFormError("");
+    
+    if (newSheetFile && (!newSheetFile.name.toLowerCase().endsWith(".pdf") || (newSheetFile.type && newSheetFile.type !== "application/pdf"))) {
+      setSheetFormError("Only PDF files are allowed for drawing sheets.");
+      return;
+    }
 
     setCreatingSheet(true);
 
@@ -352,9 +369,7 @@ export default function Home() {
       {showModal && (
         <div
           className="modal-overlay"
-          onClick={() => {
-            if (!creatingSheet) setShowModal(false);
-          }}
+          onClick={handleCloseSheetModal}
         >
           <div
             className="modal"
@@ -364,6 +379,11 @@ export default function Home() {
             onClick={(e) => e.stopPropagation()}
           >
             <h3>Create New Sheet</h3>
+            {sheetFormError && (
+              <p role="alert" style={{ color: "#dc2626", marginBottom: "12px" }}>
+                {sheetFormError}
+                </p>
+              )}
 
             <input
               type="text"
@@ -379,7 +399,7 @@ export default function Home() {
 
             <input
               type="file"
-              accept="application/pdf"
+              accept=".pdf,application/pdf"
               aria-label="Upload PDF"
               onChange={(e) => setNewSheetFile(e.target.files[0] || null)}
               style={{ width: "100%", marginBottom: "16px" }}
@@ -396,7 +416,7 @@ export default function Home() {
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => setShowModal(false)}
+                onClick={handleCloseSheetModal}
                 disabled={creatingSheet}
               >
                 Cancel

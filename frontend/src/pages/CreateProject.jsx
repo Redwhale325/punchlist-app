@@ -33,6 +33,13 @@ export default function CreateProject() {
       setError("Project name is required");
       return;
     }
+
+    if (form.start_date && form.expected_end_date && form.expected_end_date < form.start_date ) {
+      setError("Expected end date cannot be earlier than the start date.");
+      return;
+    }
+
+    
     setError("");
     setLoading(true);
 
