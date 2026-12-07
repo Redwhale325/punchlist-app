@@ -1,14 +1,19 @@
 import { useState, useEffect } from "react";
-import { authHeaders, can } from "../auth";
+import { authHeaders, can, canDeleteOwnedRecord, getUserId } from "../auth";
 import { BASE_URL } from "../api/client";
 import "./SheetDetail.css";
+import AssigneeSelector from "./AssigneeSelector";
 
 export default function TaskDetailsModal({
     taskId, markerId = null, projectRole, assignees = [],
-    onClose, onTaskUpdated, onDeleteMarker, onViewDrawing
+    onClose, onTaskUpdated, onDeleteMarker, onViewDrawing, canDeleteCurrentMarker = false
 }) {
     const [selectedTask, setSelectedTask] = useState(null);
-    const [assignName, setAssignName] = useState("");
+    const [deletingTask, setDeletingTask] = useState(false);
+    const [deleteTaskError, setDeleteTaskError] = useState("");
+    const [selectedAssigneeIds, setSelectedAssigneeIds] = useState([]);
+    const [savingAssignment, setSavingAssignment] = useState(false);
+    const [assignmentError, setAssignmentError] = useState("");
     const [beforeFile, setBeforeFile] = useState(null);
     const [afterFile, setAfterFile] = useState(null);
     const [uploading, setUploading] = useState(false);
@@ -32,6 +37,9 @@ export default function TaskDetailsModal({
         let active = true;
         setSelectedTask(null);
         setLoadError("");
+        setSelectedAssigneeIds([]);
+        setSavingAssignment(false);
+        setAssignmentError("");
         setIsEditing(false);
         setEditError("");
         setSavingDetails(false);
@@ -47,7 +55,9 @@ export default function TaskDetailsModal({
             .then((task) => {
                 if (!active) return;
                 setSelectedTask({ ...task, markerId });
-                setAssignName(task.assigned_to || "");
+                setSelectedAssigneeIds(
+                    (task.assignees || []).map((user) => Number(user.user_id))
+                );
                 return fetch(`${BASE_URL}/tasks/${taskId}/comments`, { headers: authHeaders() })
                     .then((res) => res.ok ? res.json() : [])
                     .then((data) => { if (active) setComments(data); })
@@ -147,29 +157,156 @@ export default function TaskDetailsModal({
         }
     };
 
-    const saveAssignment = async () => {
-        if (!selectedTask) return;
-        const formData = new FormData();
-        formData.append("assigned_to", assignName);
-        const res = await fetch(
-            `${BASE_URL}/tasks/${selectedTask.id}`,
-            {
-                method: "PATCH",
-                headers: authHeaders(),
-                body: formData,
-            }
+    const handleDeleteTask = async () => {
+        if (
+            !selectedTask ||
+            deletingTask ||
+            selectedTask.has_marker !== false ||
+            !canDeleteOwnedRecord(
+                projectRole,
+                selectedTask.created_by_user_id
+            )
+        ) {
+            return;
+        }
+
+        const confirmed = window.confirm(
+            "Permanently delete this task and its associated information? " +
+            "This action cannot be undone."
         );
-        if (res.ok) {
+
+        if (!confirmed) return;
+
+        setDeletingTask(true);
+        setDeleteTaskError("");
+
+        try {
+            const res = await fetch(
+                `${BASE_URL}/tasks/${selectedTask.id}`,
+                {
+                    method: "DELETE",
+                    headers: authHeaders(),
+                }
+            );
+
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(
+                    err.detail || "Failed to delete task."
+                );
+            }
+
+            onClose();
+            onTaskUpdated?.();
+
+        } catch (err) {
+            setDeleteTaskError(
+                err.message || "Failed to delete task."
+            );
+        } finally {
+            setDeletingTask(false);
+        }
+    };
+
+    const canManageAssignments =
+        selectedTask?.can_manage_assignments === true;
+
+    const assignableIds =
+        selectedTask?.assignable_user_ids || [];
+
+    const existingAssignees =
+        selectedTask?.assignees || [];
+
+    const protectedAssigneeIds =
+        projectRole === "contractor"
+            ? existingAssignees
+                .map((user) => Number(user.user_id))
+                .filter((id) => !assignableIds.includes(id))
+            : [];
+
+    const assignmentOptions = [
+        ...assignees.filter(
+            (user) =>
+                projectRole !== "contractor" ||
+                assignableIds.includes(Number(user.user_id)) ||
+                protectedAssigneeIds.includes(Number(user.user_id))
+        ),
+        ...existingAssignees.filter(
+            (user) =>
+                !assignees.some(
+                    (option) =>
+                        Number(option.user_id) === Number(user.user_id)
+                )
+        ),
+    ];
+
+    const saveAssignment = async () => {
+        if (!selectedTask || savingAssignment || !canManageAssignments) return;
+
+        setAssignmentError("");
+        setSavingAssignment(true);
+
+        const formData = new FormData();
+
+        formData.append(
+            "assignee_ids",
+            JSON.stringify(selectedAssigneeIds)
+        );
+
+        try {
+            const res = await fetch(
+                `${BASE_URL}/tasks/${selectedTask.id}`,
+                {
+                    method: "PATCH",
+                    headers: authHeaders(),
+                    body: formData,
+                }
+            );
+
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+
+                throw new Error(
+                    typeof err.detail === "string"
+                        ? err.detail
+                        : "Failed to save assignments."
+                );
+            }
+
             const updated = await res.json();
+
             setSelectedTask((prev) => ({
                 ...prev,
                 assigned_to: updated.assigned_to,
+                assignees: updated.assignees || [],
+                can_manage_assignments:
+                    projectRole === "contractor"
+                        ? (
+                            Number(prev.created_by_user_id) === getUserId() ||
+                            (updated.assignees || []).some(
+                                (user) =>
+                                    Number(user.user_id) === getUserId()
+                            )
+                        )
+                        : prev.can_manage_assignments,
             }));
+
+            setSelectedAssigneeIds(
+                (updated.assignees || []).map(
+                    (user) => Number(user.user_id)
+                )
+            );
+
             onTaskUpdated?.(updated);
-            alert("Assignment saved");
-        } else {
-            const err = await res.json().catch(() => ({}));
-            alert(err.detail || "Failed to save assignment");
+
+            alert("Assignments saved.");
+
+        } catch (err) {
+            setAssignmentError(
+                err.message || "Failed to save assignments."
+            );
+        } finally {
+            setSavingAssignment(false);
         }
     };
 
@@ -485,12 +622,14 @@ export default function TaskDetailsModal({
                                 )}
                             </div>
                         )}
-
-                        {selectedTask.assigned_to && (
-                            <p>
-                                <strong>Assigned to:</strong> {selectedTask.assigned_to}
-                            </p>
-                        )}
+                        <p>
+                            <strong>Assigned to:</strong>{" "}
+                            {selectedTask.assignees?.length > 0
+                                ? selectedTask.assignees
+                                    .map((user) => user.name)
+                                    .join(", ")
+                                : selectedTask.assigned_to || "Unassigned"}
+                        </p>
                         {selectedTask.status === "Closed" && selectedTask.closed_by && (
                             <p>
                                 <strong>Closed by:</strong> {selectedTask.closed_by}
@@ -500,7 +639,7 @@ export default function TaskDetailsModal({
                             </p>
                         )}
 
-                        {can(projectRole, "assign") && (
+                        {canManageAssignments && (
                             <div
                                 style={{
                                     margin: "12px 0",
@@ -508,37 +647,42 @@ export default function TaskDetailsModal({
                                     paddingTop: "12px",
                                 }}
                             >
-                                <label
-                                    style={{
-                                        fontWeight: 600,
-                                        display: "block",
-                                        marginBottom: "6px",
+                                <AssigneeSelector
+                                    assignees={assignmentOptions}
+                                    selectedIds={selectedAssigneeIds}
+                                    protectedIds={protectedAssigneeIds}
+                                    onChange={(ids) => {
+                                        setSelectedAssigneeIds(ids);
+                                        setAssignmentError("");
                                     }}
-                                >
-                                    Assigned to
-                                </label>
-                                <div style={{ display: "flex", gap: "8px" }}>
-                                    <select
-                                        value={assignName}
-                                        onChange={(e) => setAssignName(e.target.value)}
+                                    disabled={savingAssignment}
+                                    label="Manage Assignments"
+                                />
+
+                                {assignmentError && (
+                                    <p
+                                        role="alert"
                                         style={{
-                                            flex: 1,
-                                            padding: "8px",
-                                            borderRadius: "6px",
-                                            border: "1px solid #cbd5e1",
+                                            color: "#dc2626",
+                                            fontSize: "14px",
+                                            marginBottom: "10px",
                                         }}
                                     >
-                                        <option value="">Unassigned</option>
-                                        {assignees.map((a) => (
-                                            <option key={a.user_id} value={a.name}>
-                                                {a.name} ({a.role})
-                                            </option>
-                                        ))}
-                                    </select>
-                                    <button className="btn-secondary" onClick={saveAssignment}>
-                                        Save
-                                    </button>
-                                </div>
+                                        {assignmentError}
+                                    </p>
+                                )}
+
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={saveAssignment}
+                                    disabled={savingAssignment}
+                                    style={{ width: "100%" }}
+                                >
+                                    {savingAssignment
+                                        ? "Saving..."
+                                        : "Save Assignments"}
+                                </button>
                             </div>
                         )}
 
@@ -747,13 +891,43 @@ export default function TaskDetailsModal({
                             >
                                 Close
                             </button>
-                            {markerId != null && onDeleteMarker && can(projectRole, "deleteTask") && (
-                                <button
-                                    className="btn-secondary"
-                                    onClick={() => onDeleteMarker(markerId, selectedTask.id)}
-                                >
-                                    Delete Marker
-                                </button>
+                            {markerId != null &&
+                                onDeleteMarker &&
+                                canDeleteCurrentMarker && (
+                                    <button
+                                        className="btn-secondary"
+                                        onClick={() =>
+                                            onDeleteMarker(
+                                                markerId,
+                                                selectedTask.id,
+                                                selectedTask.created_by_user_id
+                                            )
+                                        }
+                                    >
+                                        Delete Marker
+                                    </button>
+                                )}
+                            {/* Standalone Task Deletion */}
+                            {selectedTask.has_marker === false &&
+                                canDeleteOwnedRecord(
+                                    projectRole,
+                                    selectedTask.created_by_user_id
+                                ) && (
+                                    <button
+                                        type="button"
+                                        className="btn-secondary"
+                                        disabled={deletingTask}
+                                        style={{ color: "#dc2626" }}
+                                        onClick={handleDeleteTask}
+                                    >
+                                        {deletingTask ? "Deleting..." : "Delete Task"}
+                                    </button>
+                                )}
+
+                            {deleteTaskError && (
+                                <p role="alert" style={{ color: "#dc2626" }}>
+                                    {deleteTaskError}
+                                </p>
                             )}
                             {can(projectRole, "readyForReview") &&
                                 selectedTask.status !== "Closed" &&

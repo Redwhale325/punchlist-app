@@ -355,7 +355,7 @@ def list_assignees(
     result = []
     for m in members:
         user = db.query(User).filter(User.user_id == m.user_id).first()
-        if user:
+        if user and user.role != "admin":
             result.append(
                 {
                     "user_id": user.user_id,
@@ -1163,6 +1163,7 @@ class MarkerOut(BaseModel):
     y_norm: float
     label: Optional[str] = None
     task_id: Optional[int] = None
+    created_by_user_id: Optional[int] = None
     created_at: Optional[datetime] = None
 
     class Config:
@@ -1229,6 +1230,7 @@ def create_marker(
         y_norm=marker.y_norm,
         label=marker.label,
         task_id=marker.task_id,
+        created_by_user_id=current_user.user_id,
     )
     db.add(new_marker)
     db.commit()
@@ -1253,7 +1255,12 @@ def update_marker(
     
     if role not in ("admin", "manager", "reviewer", "contractor"):
         raise HTTPException(status_code=403, detail="Not allowed to update markers")
-    
+    if role in ("reviewer", "contractor"):
+        if marker.created_by_user_id != current_user.user_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You can only update markers you created."
+            )
     if data.task_id is not None:
         if marker.task_id is not None and marker.task_id != data.task_id:
             raise HTTPException(status_code=400, detail="This marker is already linked to another task.")
@@ -1287,9 +1294,14 @@ def delete_marker(
         raise HTTPException(status_code=400, detail="Invalid sheet")
     role = get_project_role(current_user, sheet.project_id, db)
     if role not in ("admin", "manager"):
-        raise HTTPException(
-            status_code=403, detail="Only admin/manager can delete markers"
-        )
+        if (
+            role not in ("reviewer", "contractor")
+            or marker.created_by_user_id != current_user.user_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="You can only delete markers you created."
+            )
     db.delete(marker)
     db.commit()
     return {"status": "deleted"}
@@ -1309,12 +1321,14 @@ def validate_task_assignees(
 
     members = (
         db.query(ProjectMember)
+        .join(User, User.user_id == ProjectMember.user_id)
         .filter(
             ProjectMember.project_id == project_id,
             ProjectMember.user_id.in_(unique_ids),
             ProjectMember.role.in_(
                 ["contractor", "subcontractor", "manager"]
-            )
+            ),
+            User.role != "admin"
         )
         .all()
     )
@@ -1406,7 +1420,8 @@ def resolve_legacy_assignee(
             ProjectMember.role.in_(
                 ["contractor", "subcontractor", "manager"]
             ),
-            User.name == assigned_to.strip()
+            User.name == assigned_to.strip(),
+            User.role != "admin"
         )
         .all()
     )
@@ -1419,6 +1434,99 @@ def resolve_legacy_assignee(
 
     return [users[0].user_id]
 
+def can_manage_task_assignments(
+    task: Task,
+    current_user: User,
+    role: str,
+    db: Session
+) -> bool:
+    if role in ("admin", "manager"):
+        return True
+
+    if role != "contractor":
+        return False
+
+    if task.created_by_user_id == current_user.user_id:
+        return True
+
+    return db.query(TaskAssignment).filter(
+        TaskAssignment.task_id == task.id,
+        TaskAssignment.user_id == current_user.user_id
+    ).first() is not None
+
+
+def get_contractor_assignable_ids(
+    project_id: int,
+    current_user: User,
+    db: Session
+):
+    members = (
+        db.query(ProjectMember)
+        .join(User, User.user_id == ProjectMember.user_id)
+        .filter(
+            ProjectMember.project_id == project_id,
+            ProjectMember.role.in_(
+                ["contractor", "subcontractor"]
+            ),
+            User.role != "admin"
+        )
+        .all()
+    )
+
+    return {
+        member.user_id
+        for member in members
+        if member.role == "subcontractor"
+        or member.user_id == current_user.user_id
+    }
+
+
+def validate_contractor_assignment_changes(
+    project_id: int,
+    selected_ids: List[int],
+    current_user: User,
+    db: Session,
+    task_id: Optional[int] = None
+):
+    allowed_ids = get_contractor_assignable_ids(
+        project_id,
+        current_user,
+        db
+    )
+
+    existing_ids = set()
+
+    if task_id is not None:
+        existing_ids = {
+            assignment.user_id
+            for assignment in db.query(TaskAssignment).filter(
+                TaskAssignment.task_id == task_id
+            ).all()
+        }
+
+    requested_ids = set(selected_ids)
+
+    added_ids = requested_ids - existing_ids
+    removed_ids = existing_ids - requested_ids
+
+    if not added_ids.issubset(allowed_ids):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Contractors can only assign tasks "
+                "to themselves and subcontractors."
+            )
+        )
+
+    if not removed_ids.issubset(allowed_ids):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "You cannot remove protected "
+                "task assignees."
+            )
+        )
+        
 def can_edit_task_details(task: Task, current_user: User, role: str) -> bool:
     if role in ("admin", "manager", "reviewer"):
         return True
@@ -1461,6 +1569,9 @@ class TaskOut(BaseModel):
     created_by: Optional[str] = None
     created_by_user_id: Optional[int] = None
     can_edit_details: bool = False
+    has_marker: bool = False
+    can_manage_assignments: bool = False
+    assignable_user_ids: List[int] = Field(default_factory=list)
     assigned_to: Optional[str] = None
     assignees: List[TaskAssigneeOut] = Field(default_factory=list)
     before_image: Optional[str] = None
@@ -1480,6 +1591,9 @@ def build_task_response(
 ):
     return TaskOut.model_validate(task).model_copy(
         update={
+            "has_marker": db.query(Marker).filter(
+                Marker.task_id == task.id
+            ).first() is not None,
             "assignees": [
                 TaskAssigneeOut(**assignee)
                 for assignee in get_task_assignees(
@@ -1491,7 +1605,20 @@ def build_task_response(
                 task,
                 current_user,
                 role
-            )
+            ),
+            "can_manage_assignments": can_manage_task_assignments(
+                task,
+                current_user,
+                role,
+                db
+            ),
+            "assignable_user_ids": sorted(
+                get_contractor_assignable_ids(
+                    task.project_id,
+                    current_user,
+                    db
+                )
+            ) if role == "contractor" else [],
         }
     )
     
@@ -1591,7 +1718,7 @@ def create_task(
     role = get_project_role(current_user, project_id, db)
     if role is None:
         raise HTTPException(status_code=403, detail="Not a member of this project")
-    if role not in ("admin", "manager", "contractor", "subcontractor"):
+    if role not in ("admin", "manager", "reviewer", "contractor"):
         raise HTTPException(status_code=403, detail="Not allowed to create tasks")
 
     # Validate required task information
@@ -1622,7 +1749,18 @@ def create_task(
         assignee_ids = resolve_legacy_assignee(project_id, task.assigned_to, db)
     
     assignee_ids = validate_task_assignees(project_id, assignee_ids, db)
-    
+    if role == "reviewer" and assignee_ids:
+        raise HTTPException(
+            status_code=403,
+            detail="Reviewers cannot assign tasks."
+            )
+    if role == "contractor":
+        validate_contractor_assignment_changes(
+            project_id,
+            assignee_ids,
+            current_user,
+            db
+        )
     last = (
         db.query(Task)
         .filter(Task.project_id == project_id)
@@ -1770,10 +1908,10 @@ def update_task(
         raise HTTPException(status_code=403, detail="Not a member of this project")
 
     if assignee_ids is not None or assigned_to is not None:
-        if role not in ("admin", "manager"):
+        if role not in ("admin", "manager", "contractor"):
             raise HTTPException(
                 status_code=403,
-                detail="Only admin/manager can assign tasks"
+                detail="You are not allowed to assign tasks."
             )
 
         if assignee_ids is not None:
@@ -1801,10 +1939,45 @@ def update_task(
                 db
             )
 
-        # Lock the task while replacing its assignments
-        db.query(Task).filter(
-            Task.id == task_id
-        ).with_for_update().one()
+         # Lock and refresh the task before checking assignments
+        task = (
+            db.query(Task)
+            .filter(Task.id == task_id)
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+
+        if not task:
+            raise HTTPException(
+                status_code=404,
+                detail="Task not found"
+            )
+
+        # Check whether the user can manage this task's assignments
+        if not can_manage_task_assignments(
+            task,
+            current_user,
+            role,
+            db
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "You can only manage assignments on tasks "
+                    "you created or are assigned to."
+                )
+            )
+
+        # Enforce contractor-specific assignment restrictions
+        if role == "contractor":
+            validate_contractor_assignment_changes(
+                task.project_id,
+                selected_ids,
+                current_user,
+                db,
+                task_id=task.id
+            )
 
         replace_task_assignments(
             task,
@@ -1875,10 +2048,28 @@ def delete_task(
         raise HTTPException(status_code=404, detail="Task not found")
     role = get_project_role(current_user, task.project_id, db)
     if role not in ("admin", "manager"):
-        raise HTTPException(
-            status_code=403, detail="Only admin/manager can delete tasks"
-        )
+        if (
+            role not in ("reviewer", "contractor")
+            or task.created_by_user_id != current_user.user_id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="You can only delete tasks you created."
+            )
+
     markers = db.query(Marker).filter(Marker.task_id == task_id).all()
+
+    if role in ("reviewer", "contractor"):
+        if any(
+            m.created_by_user_id != current_user.user_id
+            for m in markers
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot delete a task linked to another user's marker."
+            )
+    
+    
     for m in markers:
         db.delete(m)
     db.query(Comment).filter(Comment.task_id == task_id).delete()
@@ -1898,7 +2089,7 @@ async def upload_before_image(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     role = get_project_role(current_user, task.project_id, db)
-    if role not in ("admin", "manager", "contractor", "subcontractor"):
+    if role not in ("admin", "manager", "reviewer", "contractor", "subcontractor"):
         raise HTTPException(status_code=403, detail="Not allowed to upload photos")
 
     filename = f"task_{task_id}_before_{file.filename}"
@@ -1922,7 +2113,7 @@ async def upload_after_image(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     role = get_project_role(current_user, task.project_id, db)
-    if role not in ("admin", "manager", "contractor", "subcontractor"):
+    if role not in ("admin", "manager", "reviewer", "contractor", "subcontractor"):
         raise HTTPException(status_code=403, detail="Not allowed to upload photos")
 
     filename = f"task_{task_id}_after_{file.filename}"

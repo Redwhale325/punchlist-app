@@ -62,4 +62,14 @@ GROUP BY t.id
 HAVING COUNT(u.user_id) = 1
 ON CONFLICT (task_id, user_id) DO NOTHING;
 
+
+ALTER TABLE markers
+ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER
+REFERENCES users(user_id);
+
+-- 5. Track marker ownership using the creator's user ID.
+ALTER TABLE markers
+ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER
+REFERENCES users(user_id);
+
 COMMIT;

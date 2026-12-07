@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { authHeaders, can } from "../auth";
+import { authHeaders, can, getAssignableUsers } from "../auth";
 import { BASE_URL } from "../api/client";
 import "./ProjectHome.css";
 import TaskDetailsModal from "./TaskDetailsModal";
@@ -70,7 +70,7 @@ export default function ProjectHome() {
     if (filterStatus && filterStatus !== "all") params.set("status", filterStatus);
     if (filterType.trim()) params.set("type", filterType.trim());
     if (filterAssigned && filterAssigned !== "all") {
-      params.set("assigned_to", filterAssigned);
+      params.set("assignee_id", filterAssigned);
     }
 
     if (filterSheet !== "all") {
@@ -750,8 +750,8 @@ export default function ProjectHome() {
                   >
                     <option value="all">All assignees</option>
                     {assignees.map((a) => (
-                      <option key={a.user_id} value={a.name}>
-                        {a.name}
+                      <option key={a.user_id} value={a.user_id}>
+                        {a.name} ({a.role})
                       </option>
                     ))}
                   </select>
@@ -822,7 +822,10 @@ export default function ProjectHome() {
                           </strong>
                           <small style={{ display: "block" }}>
                             {t.status}
-                            {t.assigned_to && ` · Assigned: ${t.assigned_to}`}
+                            {` · Assigned: ${t.assignees?.length
+                              ? t.assignees.map((a) => a.name).join(", ")
+                              : t.assigned_to || "Unassigned"
+                              }`}
                             {t.sheet_name && ` · ${t.sheet_name}`}
                             {t.page_number && ` · Page ${t.page_number}`}
                             {t.room_or_location && ` · ${t.room_or_location}`}
@@ -1158,12 +1161,14 @@ export default function ProjectHome() {
                 ))}
               </select>
             </label>
-            <AssigneeSelector
-              assignees={assignees}
-              selectedIds={newTaskAssigneeIds}
-              onChange={setNewTaskAssigneeIds}
-              label="Assign to (optional)"
-            />
+            {can(projectRole, "assign") && (
+              <AssigneeSelector
+                assignees={getAssignableUsers(projectRole, assignees)}
+                selectedIds={newTaskAssigneeIds}
+                onChange={setNewTaskAssigneeIds}
+                label="Assign to (optional)"
+              />
+            )}
             <div
               style={{
                 display: "flex",

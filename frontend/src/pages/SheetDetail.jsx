@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Document, Page, pdfjs } from "react-pdf";
-import { authHeaders, can } from "../auth";
+import { authHeaders, can, canDeleteOwnedRecord, getAssignableUsers } from "../auth";
 import { BASE_URL } from "../api/client";
 import "./SheetDetail.css";
 import TaskDetailsModal from "./TaskDetailsModal";
@@ -361,12 +361,37 @@ export default function SheetDetail() {
     });
   };
 
-  const handleDeleteMarker = (markerId, taskId) => {
+  const handleDeleteMarker = (markerId, taskId, taskCreatorId) => {
+    const marker = markers.find((m) => m.id === markerId);
+
+    if (
+      !marker ||
+      !canDeleteOwnedRecord(
+        projectRole,
+        marker.created_by_user_id
+      )
+    ) {
+      return;
+    }
+
+    const canDeleteAssociatedTask =
+      taskId != null &&
+      canDeleteOwnedRecord(projectRole, taskCreatorId) &&
+      markers
+        .filter((m) => m.task_id === taskId)
+        .every((m) =>
+          canDeleteOwnedRecord(
+            projectRole,
+            m.created_by_user_id
+          )
+        );
+
     setDeleteMarkerError("");
 
     setMarkerToDelete({
       markerId,
       taskId,
+      canDeleteAssociatedTask,
     });
   };
 
@@ -380,7 +405,13 @@ export default function SheetDetail() {
   const handleConfirmMarkerDeletion = async (deleteTask = false) => {
     if (!markerToDelete || deletingMarker) return;
 
-    const { markerId, taskId } = markerToDelete;
+    const { markerId, taskId, canDeleteAssociatedTask } = markerToDelete;
+    if (deleteTask && !canDeleteAssociatedTask) {
+      setDeleteMarkerError(
+        "You do not have permission to delete this task."
+      );
+      return;
+    }
 
     if (deleteTask && !taskId) {
       setDeleteMarkerError("This marker has no associated task.");
@@ -762,12 +793,14 @@ export default function SheetDetail() {
                   style={{ width: "100%", marginBottom: "10px" }}
                 />
 
-                <AssigneeSelector
-                  assignees={assignees}
-                  selectedIds={taskAssigneeIds}
-                  onChange={setTaskAssigneeIds}
-                  label="Assign to (optional)"
-                />
+                {can(projectRole, "assign") && (
+                  <AssigneeSelector
+                    assignees={getAssignableUsers(projectRole, assignees)}
+                    selectedIds={taskAssigneeIds}
+                    onChange={setTaskAssigneeIds}
+                    label="Assign to (optional)"
+                  />
+                )}
               </>
             ) : (
               <>
@@ -909,7 +942,7 @@ export default function SheetDetail() {
                 You can attach another marker to this task later.
               </p>
 
-              {markerToDelete.taskId && (
+              {markerToDelete.canDeleteAssociatedTask && (
                 <>
                   <button
                     className="btn-primary"
@@ -956,6 +989,14 @@ export default function SheetDetail() {
           assignees={assignees}
           onClose={() => setSelectedTask(null)}
           onDeleteMarker={handleDeleteMarker}
+          canDeleteCurrentMarker={markers.some(
+            (m) =>
+              m.id === selectedTask.markerId &&
+              canDeleteOwnedRecord(
+                projectRole,
+                m.created_by_user_id
+              )
+          )}
         />
       )}
 

@@ -29,6 +29,7 @@ export default function Login() {
       localStorage.setItem("token", data.access_token);
       localStorage.setItem("userName", data.name || "");
       localStorage.setItem("role", data.role || "user");
+      localStorage.setItem("userId", String(data.user_id));
       window.location.href = "/projects";
     } catch (err) {
       setError(err.message);
