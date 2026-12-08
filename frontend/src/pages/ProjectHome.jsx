@@ -413,10 +413,39 @@ export default function ProjectHome() {
     }
   };
 
-  const handleDownloadReport = () => {
-    fetch(`${BASE_URL}/projects/${projectId}/report`, {
-      headers: authHeaders(),
-    })
+  const handleDownloadReport = (useFilters = false) => {
+    const params = new URLSearchParams();
+
+    if (useFilters) {
+      if (filterStatus && filterStatus !== "all") {
+        params.set("status", filterStatus);
+      }
+
+      if (filterType.trim()) {
+        params.set("type", filterType.trim());
+      }
+
+      if (filterAssigned && filterAssigned !== "all") {
+        params.set("assignee_id", filterAssigned);
+      }
+
+      if (filterSheet !== "all") {
+        params.set("sheet_id", filterSheet);
+      }
+
+      if (filterQ.trim()) {
+        params.set("q", filterQ.trim());
+      }
+    }
+
+    const qs = params.toString();
+
+    fetch(
+      `${BASE_URL}/projects/${projectId}/report${qs ? `?${qs}` : ""}`,
+      {
+        headers: authHeaders(),
+      }
+    )
       .then((res) => {
         if (!res.ok) throw new Error("Failed to generate report");
         return res.blob();
@@ -573,7 +602,7 @@ export default function ProjectHome() {
                   <button
                     type="button"
                     className="btn-secondary"
-                    onClick={handleDownloadReport}
+                    onClick={() => handleDownloadReport(false)}
                   >
                     Download Report
                   </button>
@@ -711,9 +740,9 @@ export default function ProjectHome() {
                   <button
                     type="button"
                     className="btn-secondary"
-                    onClick={handleDownloadReport}
+                    onClick={() => handleDownloadReport(true)}
                   >
-                    Download Report
+                    Download Filtered Report
                   </button>
                 </div>
               </div>

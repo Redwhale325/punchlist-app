@@ -20,6 +20,8 @@ export default function TaskDetailsModal({
 
     const [comments, setComments] = useState([]);
     const [commentBody, setCommentBody] = useState("");
+    const [deletingCommentId, setDeletingCommentId] = useState(null);
+
 
     const [loadError, setLoadError] = useState("");
     const [isEditing, setIsEditing] = useState(false);
@@ -386,6 +388,52 @@ export default function TaskDetailsModal({
         }
     };
 
+
+    const canDeleteComment = (comment) => {
+        const userId = getUserId();
+
+        return (
+            projectRole === "admin" ||
+            projectRole === "manager" ||
+            (userId !== null && Number(comment.user_id) === userId)
+        );
+    };
+
+    const deleteComment = async (comment) => {
+        if (!canDeleteComment(comment) || deletingCommentId !== null) {
+            return;
+        }
+
+        if (!window.confirm("Are you sure you want to delete this comment?")) {
+            return;
+        }
+
+        setDeletingCommentId(comment.id);
+
+        try {
+            const res = await fetch(
+                `${BASE_URL}/comments/${comment.id}`,
+                {
+                    method: "DELETE",
+                    headers: authHeaders(),
+                }
+            );
+
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err.detail || "Failed to delete comment.");
+            }
+
+            setComments((previous) =>
+                previous.filter((c) => c.id !== comment.id)
+            );
+        } catch (err) {
+            alert(err.message);
+        } finally {
+            setDeletingCommentId(null);
+        }
+    };
+
     const postComment = async () => {
         if (!commentBody.trim() || !selectedTask) return;
         const res = await fetch(
@@ -404,6 +452,28 @@ export default function TaskDetailsModal({
             alert(err.detail || "Failed to post comment");
         }
     };
+
+    const isAssignedToCurrentUser =
+        getUserId() !== null &&
+        (selectedTask?.assignees || []).some(
+            (user) => Number(user.user_id) === getUserId()
+        );
+
+    const canSubmitForReview =
+        can(projectRole, "readyForReview") &&
+        selectedTask?.status === "Open" &&
+        (
+            projectRole === "admin" ||
+            projectRole === "manager" ||
+            (
+                ["contractor", "subcontractor"].includes(projectRole) &&
+                isAssignedToCurrentUser
+            )
+        );
+
+    const canReviewTask =
+        can(projectRole, "closeTask") &&
+        selectedTask?.status === "Ready for Review";
 
     if (!selectedTask) {
         return (
@@ -852,6 +922,24 @@ export default function TaskDetailsModal({
                                                 : ""}
                                         </small>
                                         <div>{c.body}</div>
+                                        {canDeleteComment(c) && (
+                                            <button
+                                                type="button"
+                                                onClick={() => deleteComment(c)}
+                                                disabled={deletingCommentId !== null}
+                                                style={{
+                                                    background: "transparent",
+                                                    border: "none",
+                                                    color: "#dc2626",
+                                                    cursor: "pointer",
+                                                    fontSize: 12,
+                                                    padding: 0,
+                                                    marginTop: 4,
+                                                }}
+                                            >
+                                                {deletingCommentId === c.id ? "Deleting..." : "Delete"}
+                                            </button>
+                                        )}
                                     </div>
                                 ))
                             )}
@@ -929,25 +1017,36 @@ export default function TaskDetailsModal({
                                     {deleteTaskError}
                                 </p>
                             )}
-                            {can(projectRole, "readyForReview") &&
-                                selectedTask.status !== "Closed" &&
-                                selectedTask.status !== "Ready for Review" && (
+
+                            {canSubmitForReview && (
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() => setTaskStatus("Ready for Review")}
+                                >
+                                    Ready for Review
+                                </button>
+                            )}
+
+                            {canReviewTask && (
+                                <>
                                     <button
+                                        type="button"
                                         className="btn-secondary"
-                                        onClick={() => setTaskStatus("Ready for Review")}
+                                        onClick={() => setTaskStatus("Open")}
                                     >
-                                        Ready for Review
+                                        Return to Open
                                     </button>
-                                )}
-                            {can(projectRole, "closeTask") &&
-                                selectedTask.status !== "Closed" && (
+
                                     <button
+                                        type="button"
                                         className="btn-primary"
                                         onClick={() => setTaskStatus("Closed")}
                                     >
                                         Mark Complete
                                     </button>
-                                )}
+                                </>
+                            )}
                         </div>
                     </>
                 )}

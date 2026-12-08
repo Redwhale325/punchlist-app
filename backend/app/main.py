@@ -632,51 +632,305 @@ def _marker_zoom_image(sheet: Sheet, marker: Marker, task_number: int, pad: floa
     buf.seek(0)
     return ImageReader(buf)
 
+def wrap_report_text(pdf, text, max_width, font="Helvetica", size=10):
+    lines = []
 
+    for paragraph in str(text or "").split("\n"):
+        line = ""
+
+        for char in paragraph:
+            candidate = line + char
+
+            if line and pdf.stringWidth(
+                candidate, font, size
+            ) > max_width:
+
+                split_at = line.rfind(" ")
+
+                if split_at > 0:
+                    lines.append(line[:split_at])
+                    line = line[split_at + 1:] + char
+                else:
+                    lines.append(line)
+                    line = char
+            else:
+                line = candidate
+
+        lines.append(line)
+
+    return lines
+
+def draw_report_comments(pdf, task, db, width, height, margin):
+    comments = (
+        db.query(Comment)
+        .filter(Comment.task_id == task.id)
+        .order_by(Comment.created_at.asc(), Comment.id.asc())
+        .all()
+    )
+
+    if not comments:
+        return
+
+    def start_comment_page(continued=False):
+        pdf.setFillColorRGB(0, 0, 0)
+        pdf.setFont("Helvetica-Bold", 14)
+
+        heading = f"Task #{task.task_number} - Comments"
+
+        if continued:
+            heading += " (continued)"
+
+        pdf.drawString(
+            margin,
+            height - margin,
+            heading
+        )
+
+        pdf.setStrokeColorRGB(0.8, 0.8, 0.8)
+
+        pdf.line(
+            margin,
+            height - margin - 10,
+            width - margin,
+            height - margin - 10
+        )
+
+        pdf.setStrokeColorRGB(0, 0, 0)
+
+        return height - margin - 35
+
+    y = start_comment_page()
+
+    for comment in comments:
+        author = db.query(User).filter(
+            User.user_id == comment.user_id
+        ).first()
+
+        author_name = author.name if author else "Unknown"
+
+        timestamp = (
+            comment.created_at.strftime("%b %d, %Y - %I:%M %p")
+            if comment.created_at
+            else "Date unavailable"
+        )
+
+        if y < margin + 65:
+            pdf.showPage()
+            y = start_comment_page(continued=True)
+
+        pdf.setFont("Helvetica-Bold", 10)
+
+        for line in wrap_report_text(
+            pdf,
+            author_name,
+            width - 2 * margin,
+            "Helvetica-Bold",
+            10
+        ):
+            if y < margin + 15:
+                pdf.showPage()
+                y = start_comment_page(continued=True)
+                pdf.setFont("Helvetica-Bold", 10)
+
+            pdf.drawString(margin, y, line)
+            y -= 14
+
+        if y < margin + 30:
+            pdf.showPage()
+            y = start_comment_page(continued=True)
+
+        pdf.setFont("Helvetica", 9)
+        pdf.setFillColorRGB(0.4, 0.4, 0.4)
+        pdf.drawString(margin, y, timestamp)
+        pdf.setFillColorRGB(0, 0, 0)
+
+        y -= 18
+
+        lines = wrap_report_text(
+            pdf,
+            comment.body,
+            width - 2 * margin,
+            "Helvetica",
+            10
+        )
+
+        pdf.setFont("Helvetica", 10)
+
+        for line in lines:
+            if y < margin + 15:
+                pdf.showPage()
+                y = start_comment_page(continued=True)
+                pdf.setFont("Helvetica", 10)
+
+            pdf.drawString(margin, y, line)
+            y -= 14
+
+        y -= 16
+
+    pdf.showPage()
+    
 @app.get("/projects/{project_id}/report")
 def generate_report(
     project_id: int,
     status: Optional[str] = None,
     type: Optional[str] = None,
     assigned_to: Optional[str] = None,
+    assignee_id: Optional[int] = None,
+    sheet_id: Optional[int] = None,
     photos: Optional[str] = None,
-    auth=Depends(require_project_member),
+    q: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    project = db.query(Project).filter(Project.project_id == project_id).first()
+    
+    role = get_project_role(current_user, project_id, db)
+    
+    if role not in (
+        "admin",
+        "manager",
+        "reviewer",
+        "contractor",
+        "subcontractor"
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You are not allowed to download this report."
+        )
+
+    project = db.query(Project).filter(
+        Project.project_id == project_id
+    ).first()
+
     if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
 
-    query = db.query(Task).filter(Task.project_id == project_id)
+    query = db.query(Task).filter(
+        Task.project_id == project_id
+    )
 
-    if status and status.lower() not in ("all", ""):
-        s = status.lower()
-        if s == "open":
-            query = query.filter(Task.status != "Closed")
-        elif s in ("completed", "closed"):
-            query = query.filter(Task.status == "Closed")
-        else:
-            query = query.filter(Task.status == status)
+    # Restrict subcontractors to their assigned tasks
+    if role == "subcontractor":
+        query = query.filter(
+            Task.id.in_(
+                get_assigned_task_ids(current_user.user_id, db)
+            )
+        )
 
-    if type and type.strip() and type.lower() != "all":
-        query = query.filter(Task.type.ilike(f"%{type.strip()}%"))
+    # Drawing filter
+    if sheet_id is not None:
+        query = query.filter(Task.sheet_id == sheet_id)
 
-    if assigned_to and assigned_to.strip() and assigned_to.lower() != "all":
-        query = query.filter(Task.assigned_to.ilike(f"%{assigned_to.strip()}%"))
+    # Status filter
+    if status and status.strip().lower() != "all":
+        status_map = {
+            "open": "Open",
+            "ready for review": "Ready for Review",
+            "closed": "Closed",
+            "completed": "Closed"
+        }
 
-    if photos and photos.lower() not in ("all", ""):
-        p = photos.lower()
+        normalized_status = status.strip().lower()
+
+        if normalized_status:
+            if normalized_status not in status_map:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid report status filter."
+                )
+
+            query = query.filter(
+                Task.status == status_map[normalized_status]
+            )
+
+    # Task type filter
+    if type and type.strip() and type.strip().lower() != "all":
+        query = query.filter(
+            Task.type.ilike(f"%{type.strip()}%")
+        )
+
+    # Multiple-assignee filter
+    if assignee_id is not None:
+        query = query.filter(
+            Task.id.in_(
+                get_assigned_task_ids(assignee_id, db)
+            )
+        )
+
+    elif assigned_to and assigned_to.strip() and assigned_to.strip().lower() != "all":
+        query = query.filter(
+            Task.assigned_to.ilike(
+                f"%{assigned_to.strip()}%"
+            )
+        )
+
+    # Search filter
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+
+        query = query.filter(
+            Task.title.ilike(term)
+            | Task.description.ilike(term)
+            | Task.room_or_location.ilike(term)
+        )
+
+    # Task creation date filters
+    if start_date and end_date and end_date < start_date:
+        raise HTTPException(
+            status_code=400,
+            detail="End date cannot be before start date."
+        )
+
+    if start_date:
+        query = query.filter(
+            Task.created_at >= datetime.combine(
+                start_date,
+                datetime.min.time()
+            )
+        )
+
+    if end_date:
+        query = query.filter(
+            Task.created_at < datetime.combine(
+                end_date + timedelta(days=1),
+                datetime.min.time()
+            )
+        )
+
+    # Photo filter
+    if photos and photos.strip().lower() not in ("all", ""):
+        p = photos.strip().lower()
+
         if p == "before":
-            query = query.filter(Task.before_image.isnot(None))
+            query = query.filter(
+                Task.before_image.isnot(None)
+            )
+
         elif p == "after":
-            query = query.filter(Task.after_image.isnot(None))
+            query = query.filter(
+                Task.after_image.isnot(None)
+            )
+
         elif p == "both":
             query = query.filter(
-                Task.before_image.isnot(None), Task.after_image.isnot(None)
+                Task.before_image.isnot(None),
+                Task.after_image.isnot(None)
             )
+
         elif p == "none":
             query = query.filter(
-                Task.before_image.is_(None), Task.after_image.is_(None)
+                Task.before_image.is_(None),
+                Task.after_image.is_(None)
+            )
+
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid photo filter."
             )
 
     tasks = query.order_by(Task.task_number.asc()).all()
@@ -875,6 +1129,14 @@ def generate_report(
             )
 
         c.showPage()
+        draw_report_comments(
+            c,
+            t,
+            db,
+            width,
+            height,
+            margin
+        )
 
     c.save()
     buffer.seek(0)
@@ -1180,15 +1442,46 @@ def list_markers(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    sheet = db.query(Sheet).filter(Sheet.id == sheet_id).first()
-    if not sheet:
-        raise HTTPException(status_code=404, detail="Sheet not found")
-    if sheet.project_id is not None:
-        role = get_project_role(current_user, sheet.project_id, db)
-        if role is None:
-            raise HTTPException(status_code=403, detail="Not a member of this project")
-    return db.query(Marker).filter(Marker.sheet_id == sheet_id).all()
+    sheet = db.query(Sheet).filter(
+        Sheet.id == sheet_id
+    ).first()
 
+    if not sheet:
+        raise HTTPException(
+            status_code=404,
+            detail="Sheet not found"
+        )
+
+    if sheet.project_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Sheet not linked to a project"
+        )
+
+    role = get_project_role(
+        current_user,
+        sheet.project_id,
+        db
+    )
+
+    if role is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Not a member of this project"
+        )
+
+    query = db.query(Marker).filter(
+        Marker.sheet_id == sheet_id
+    )
+
+    if role == "subcontractor":
+        query = query.filter(
+            Marker.task_id.in_(
+                get_assigned_task_ids(current_user.user_id, db)
+            )
+        )
+
+    return query.all()
 
 @app.post("/sheets/{sheet_id}/markers", response_model=MarkerOut)
 def create_marker(
@@ -1434,6 +1727,46 @@ def resolve_legacy_assignee(
 
     return [users[0].user_id]
 
+def get_assigned_task_ids(user_id: int, db: Session):
+    return db.query(TaskAssignment.task_id).filter(
+        TaskAssignment.user_id == user_id
+    )
+
+
+def is_task_assigned_to_user(
+    task_id: int,
+    user_id: int,
+    db: Session
+) -> bool:
+    return db.query(TaskAssignment).filter(
+        TaskAssignment.task_id == task_id,
+        TaskAssignment.user_id == user_id
+    ).first() is not None
+
+
+def require_task_visibility(
+    task: Task,
+    current_user: User,
+    role: str,
+    db: Session
+):
+    if role is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Not a member of this project"
+        )
+
+    if role == "subcontractor":
+        if not is_task_assigned_to_user(
+            task.id,
+            current_user.user_id,
+            db
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="You can only access tasks assigned to you."
+            )
+            
 def can_manage_task_assignments(
     task: Task,
     current_user: User,
@@ -1682,15 +2015,31 @@ def list_eligible_tasks(
 @app.get("/projects/{project_id}/tasks", response_model=List[TaskOut])
 def list_project_tasks(
     project_id: int,
-    auth=Depends(require_project_member),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    tasks = (
-        db.query(Task)
-        .filter(Task.project_id == project_id)
-        .order_by(Task.task_number.desc())
-        .all()
+    role = get_project_role(current_user, project_id, db)
+
+    if role is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Not a member of this project"
+        )
+
+    query = db.query(Task).filter(
+        Task.project_id == project_id
     )
+
+    if role == "subcontractor":
+        query = query.filter(
+            Task.id.in_(
+                get_assigned_task_ids(current_user.user_id, db)
+            )
+        )
+
+    tasks = query.order_by(
+        Task.task_number.desc()
+    ).all()
 
     return [
         TaskOut.model_validate(task).model_copy(
@@ -1817,9 +2166,8 @@ def get_task(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    role = get_project_role(current_user, task.project_id, db)
-    if role is None:
-        raise HTTPException(status_code=403, detail="Not a member of this project")
+    role = get_project_role(current_user,task.project_id,db)
+    require_task_visibility(task,current_user,role,db)
     
     return build_task_response(
         task,
@@ -1899,13 +2247,23 @@ def update_task(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = (
+        db.query(Task)
+        .filter(Task.id == task_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
     role = get_project_role(current_user, task.project_id, db)
-    if role is None:
-        raise HTTPException(status_code=403, detail="Not a member of this project")
+    require_task_visibility(
+        task,
+        current_user,
+        role,
+        db
+    )
 
     if assignee_ids is not None or assigned_to is not None:
         if role not in ("admin", "manager", "contractor"):
@@ -1986,39 +2344,85 @@ def update_task(
         )
 
     if status is not None:
-        if status == "Closed":
-            if role not in ("admin", "manager", "reviewer"):
-                raise HTTPException(
-                    status_code=403,
-                    detail="Only admin/manager/reviewer can close tasks",
-                )
-            task.status = "Closed"
-            task.closed_by = current_user.name
-            task.closed_at = datetime.utcnow()
-        elif status == "Ready for Review":
-            if role not in ("admin", "manager", "contractor", "subcontractor"):
-                raise HTTPException(
-                    status_code=403, detail="Not allowed to mark Ready for Review"
-                )
-            task.status = status
-            task.closed_by = None
-            task.closed_at = None
-        else:
+        valid_statuses = (
+            "Open",
+            "Ready for Review",
+            "Closed"
+        )
+
+        if status not in valid_statuses:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid task status."
+            )
+
+        if status == "Ready for Review":
             if role not in (
                 "admin",
                 "manager",
                 "contractor",
-                "subcontractor",
-                "reviewer",
+                "subcontractor"
             ):
                 raise HTTPException(
-                    status_code=403, detail="Not allowed to update status"
+                    status_code=403,
+                    detail="Not allowed to mark Ready for Review."
                 )
-            task.status = status
-            if status != "Closed":
-                task.closed_by = None
-                task.closed_at = None
 
+            if role in ("contractor", "subcontractor"):
+                if not is_task_assigned_to_user(
+                    task.id,
+                    current_user.user_id,
+                    db
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="You can only submit tasks assigned to you."
+                    )
+
+            if task.status != "Open":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Only open tasks can be marked Ready for Review."
+                )
+
+            task.status = "Ready for Review"
+            task.closed_by = None
+            task.closed_at = None
+
+        elif status == "Closed":
+            if role not in ("admin", "manager", "reviewer"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only authorized reviewers can close tasks."
+                )
+
+            if task.status != "Ready for Review":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Task must be Ready for Review before closing."
+                )
+
+            task.status = "Closed"
+            task.closed_by = current_user.name
+            task.closed_at = datetime.utcnow()
+
+        elif status == "Open":
+            if role not in ("admin", "manager", "reviewer"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Only authorized reviewers can return tasks."
+                )
+
+            if task.status != "Ready for Review":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Only tasks Ready for Review can be returned to Open."
+                )
+
+            task.status = "Open"
+            task.closed_by = None
+            task.closed_at = None
+            
     try:
         db.commit()
     except Exception:
@@ -2088,7 +2492,15 @@ async def upload_before_image(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    
     role = get_project_role(current_user, task.project_id, db)
+    require_task_visibility(
+        task,
+        current_user,
+        role,
+        db
+    )
+    
     if role not in ("admin", "manager", "reviewer", "contractor", "subcontractor"):
         raise HTTPException(status_code=403, detail="Not allowed to upload photos")
 
@@ -2112,7 +2524,14 @@ async def upload_after_image(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    
     role = get_project_role(current_user, task.project_id, db)
+    require_task_visibility(
+        task,
+        current_user,
+        role,
+        db
+    )
     if role not in ("admin", "manager", "reviewer", "contractor", "subcontractor"):
         raise HTTPException(status_code=403, detail="Not allowed to upload photos")
 
@@ -2136,17 +2555,34 @@ def list_punchlist(
     assignee_id: Optional[int] = None,
     sheet_id: Optional[int] = None,
     q: Optional[str] = None,
-    auth=Depends(require_project_member),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Task).filter(Task.project_id == project_id)
+    role = get_project_role(current_user, project_id, db)
+    if role is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Not a member of this project"
+        )
+
+    query = db.query(Task).filter(
+        Task.project_id == project_id
+    )
+
+    if role == "subcontractor":
+        query = query.filter(
+            Task.id.in_(
+                get_assigned_task_ids(current_user.user_id, db)
+            )
+        )
+        
     if sheet_id is not None:
         query = query.filter(Task.sheet_id == sheet_id)
 
     if status and status.lower() not in ("all", ""):
         s = status.lower()
         if s == "open":
-            query = query.filter(Task.status != "Closed")
+            query = query.filter(Task.status == "Open")
         elif s in ("closed", "completed"):
             query = query.filter(Task.status == "Closed")
         elif s == "ready for review":
@@ -2251,9 +2687,13 @@ def list_comments(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     role = get_project_role(current_user, task.project_id, db)
-    if role is None:
-        raise HTTPException(status_code=403, detail="Not a member of this project")
-
+    require_task_visibility(
+        task,
+        current_user,
+        role,
+        db
+    )
+    
     comments = (
         db.query(Comment)
         .filter(Comment.task_id == task_id)
@@ -2286,10 +2726,15 @@ def create_comment(
     task = db.query(Task).filter(Task.id == task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    
     role = get_project_role(current_user, task.project_id, db)
-    if role is None:
-        raise HTTPException(status_code=403, detail="Not a member of this project")
-
+    require_task_visibility(
+        task,
+        current_user,
+        role,
+        db
+    )
+    
     body = (data.body or "").strip()
     if not body:
         raise HTTPException(status_code=400, detail="Comment cannot be empty")
@@ -2320,9 +2765,15 @@ def delete_comment(
     task = db.query(Task).filter(Task.id == comment.task_id).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    
     role = get_project_role(current_user, task.project_id, db)
-    if role is None:
-        raise HTTPException(status_code=403, detail="Not a member of this project")
+    require_task_visibility(
+        task,
+        current_user,
+        role,
+        db
+    )
+    
     if comment.user_id != current_user.user_id and role not in ("admin", "manager"):
         raise HTTPException(status_code=403, detail="Not allowed to delete this comment")
     db.delete(comment)
