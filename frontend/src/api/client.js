@@ -1,4 +1,4 @@
-export const BASE_URL = import.meta.env.VITE_API_URL ?? `http://${window.location.hostname}:8000`;
+export const BASE_URL = import.meta.env.VITE_API_URL ?? "/api";
 
 export async function apiGet(path) {
   const res = await fetch(`${BASE_URL}${path}`);
