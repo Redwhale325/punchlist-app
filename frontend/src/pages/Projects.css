@@ -1,5 +1,3 @@
-<<<<<<< Updated upstream
-
 .projects-page {
   min-height: 100vh;
   background: #f3f6fa;
@@ -17,13 +15,14 @@
   align-items: center;
   gap: 16px;
 }
-.header-right {
+
+.projects-page .header-right {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.admin-badge {
+.projects-page .admin-badge {
   background: #2563eb;
   color: white;
   font-size: 12px;
@@ -34,11 +33,13 @@
   letter-spacing: 0.5px;
 }
 
-.user-name {
+.projects-page .user-name {
   color: #94a3b8;
   font-size: 14px;
 }
-.projects-brand {
+
+.projects-brand,
+.projects-page .brand {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -50,7 +51,8 @@
   cursor: pointer;
 }
 
-.projects-logo {
+.projects-logo,
+.projects-page .brand-icon {
   width: 40px;
   height: 40px;
   background: #3b82f6;
@@ -71,6 +73,20 @@
 
 .projects-header-link:hover {
   color: #ffffff;
+}
+
+.projects-page .logout-btn {
+  background: transparent;
+  color: white;
+  border: 1px solid #90cdf4;
+  padding: 5px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.projects-page .logout-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
 }
 
 /* Main */
@@ -103,7 +119,16 @@
   margin: 0;
 }
 
-.projects-new-button {
+.projects-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 24px;
+  align-items: center;
+}
+
+.projects-new-button,
+.projects-page .btn-primary {
   background: #3b82f6;
   color: #ffffff;
   border: none;
@@ -114,7 +139,8 @@
   cursor: pointer;
 }
 
-.projects-new-button:hover {
+.projects-new-button:hover,
+.projects-page .btn-primary:hover {
   background: #2563eb;
 }
 
@@ -149,6 +175,25 @@
   color: #94a3b8;
 }
 
+.projects-page .search-input {
+  flex: 1;
+  min-width: 0;
+  max-width: 280px;
+  padding: 12px 16px;
+  border: 1px solid #d9e1ec;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #14263f;
+  font-size: 14px;
+  box-sizing: border-box;
+}
+
+.projects-page .search-input:focus {
+  outline: none;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
+}
+
 /* Project cards */
 .projects-list {
   display: flex;
@@ -156,9 +201,11 @@
   gap: 14px;
 }
 
-.projects-card {
+.projects-card,
+.projects-page .project-card {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 16px;
   width: 100%;
   padding: 20px;
@@ -169,15 +216,25 @@
   cursor: pointer;
   color: #14263f;
   font: inherit;
+  box-sizing: border-box;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
-.projects-card:hover {
+.projects-card:hover,
+.projects-page .project-card:hover {
   border-color: #3b82f6;
   box-shadow: 0 3px 12px rgba(20, 38, 63, 0.08);
 }
 
-.projects-folder-icon {
+.projects-page .project-card-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.projects-folder-icon,
+.projects-page .folder-icon {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -187,6 +244,7 @@
   border-radius: 10px;
   background: #eff6ff;
   color: #3b82f6;
+  font-size: 20px;
 }
 
 .projects-card-info {
@@ -197,99 +255,28 @@
   min-width: 0;
 }
 
-.projects-card-title {
+.projects-card-title,
+.projects-page .project-card strong {
+  display: block;
   font-size: 16px;
   font-weight: 600;
   overflow-wrap: anywhere;
-=======
-.projects-page {
-  min-height: 100vh;
-  background: #f1f5f9;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #1e293b;
 }
 
-.projects-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: #1a365d;
-  color: white;
-  padding: 0.7rem 1.5rem;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  background: none;
-  border: none;
-  color: white;
-  font-size: 1.1rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.logout-btn {
-  background: transparent;
-  color: white;
-  border: 1px solid #90cdf4;
-  padding: 5px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 0.85rem;
-}
-.logout-btn:hover { background: rgba(255,255,255,0.1); }
-
-.projects-main {
-  max-width: 900px;
-  margin: 0 auto;
-  padding: 2rem 1.5rem;
-}
-
-.projects-heading h1 {
-  margin: 0 0 0.2rem;
-  font-size: 1.6rem;
-  font-weight: 700;
-}
-.projects-heading p {
-  margin: 0 0 1.5rem;
-  color: #64748b;
-  font-size: 0.95rem;
-}
-
-.projects-toolbar {
-  display: flex;
-  gap: 0.75rem;
-  margin-bottom: 1.25rem;
-  align-items: center;
-}
-
-.btn-primary {
-  background: #2b6cb0;
-  color: white;
-  border: none;
-  padding: 0.5rem 0.9rem;
-  border-radius: 6px;
-  font-weight: 600;
-  font-size: 0.9rem;
-  cursor: pointer;
->>>>>>> Stashed changes
-}
-.btn-primary:hover { background: #2c5282; }
-
-<<<<<<< Updated upstream
-.projects-card-subtitle {
+.projects-card-subtitle,
+.projects-page .muted {
   color: #64748b;
   font-size: 13px;
 }
 
-.projects-card-arrow {
+.projects-card-arrow,
+.projects-page .arrow {
   color: #64748b;
   font-size: 20px;
 }
 
-.projects-card:hover .projects-card-arrow {
+.projects-card:hover .projects-card-arrow,
+.projects-page .project-card:hover .arrow {
   color: #3b82f6;
 }
 
@@ -303,6 +290,7 @@
 @media (max-width: 700px) {
   .projects-header {
     padding: 16px 20px;
+    flex-wrap: wrap;
   }
 
   .projects-main {
@@ -313,11 +301,12 @@
     align-items: flex-start;
   }
 
-  .projects-heading h1 {
+  .projects-page .projects-heading h1 {
     font-size: 24px;
   }
 
-  .projects-card {
+  .projects-card,
+  .projects-page .project-card {
     padding: 16px;
   }
 }
@@ -331,58 +320,18 @@
   .projects-new-button {
     align-self: flex-start;
   }
-}
-=======
-.search-input {
-  flex: 1;
-  max-width: 280px;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid #e2e8f0;
-  border-radius: 6px;
-  background: white;
-  font-size: 0.9rem;
-}
-.search-input:focus {
-  outline: none;
-  border-color: #2b6cb0;
-  box-shadow: 0 0 0 3px rgba(43,108,176,0.12);
-}
 
-.projects-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
+  .projects-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
 
-.project-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  text-align: left;
-  background: white;
-  border: 1px solid #e2e8f0;
-  border-radius: 10px;
-  padding: 0.85rem 1rem;
-  color: inherit;
-  cursor: pointer;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
-}
-.project-card:hover { border-color: #2b6cb0; }
+  .projects-page .search-input {
+    width: 100%;
+    max-width: none;
+  }
 
-.project-card-left {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
+  .projects-page .header-right {
+    flex-wrap: wrap;
+  }
 }
-.folder-icon { font-size: 1.3rem; }
-.project-card strong { display: block; font-size: 0.95rem; }
-.arrow { color: #94a3b8; font-size: 1.1rem; }
-
-.muted {
-  color: #64748b;
-  font-size: 0.8rem;
-  margin-top: 0.1rem;
-}
->>>>>>> Stashed changes
-

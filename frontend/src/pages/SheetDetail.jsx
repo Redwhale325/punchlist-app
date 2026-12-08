@@ -61,8 +61,11 @@ export default function SheetDetail() {
   const [showExportModal, setShowExportModal] = useState(false);
   const [filterStatus, setFilterStatus] = useState("all");
   const [filterType, setFilterType] = useState("");
-  const [filterAssigned, setFilterAssigned] = useState("");
+  const [filterAssigned, setFilterAssigned] = useState("all");
   const [filterPhotos, setFilterPhotos] = useState("all");
+  const [filterDrawing, setFilterDrawing] = useState("all");
+  const [filterStartDate, setFilterStartDate] = useState("");
+  const [filterEndDate, setFilterEndDate] = useState("");
 
   const projectId = fromProjectId || sheet?.project_id;
 
@@ -501,11 +504,44 @@ export default function SheetDetail() {
       return;
     }
 
+    if (
+      filterStartDate &&
+      filterEndDate &&
+      filterEndDate < filterStartDate
+    ) {
+      alert("End date cannot be before start date.");
+      return;
+    }
+
     const params = new URLSearchParams();
-    if (filterStatus && filterStatus !== "all") params.set("status", filterStatus);
-    if (filterType.trim()) params.set("type", filterType.trim());
-    if (filterAssigned.trim()) params.set("assigned_to", filterAssigned.trim());
-    if (filterPhotos && filterPhotos !== "all") params.set("photos", filterPhotos);
+
+    if (filterStatus && filterStatus !== "all") {
+      params.set("status", filterStatus);
+    }
+
+    if (filterType.trim()) {
+      params.set("type", filterType.trim());
+    }
+
+    if (filterAssigned && filterAssigned !== "all") {
+      params.set("assignee_id", filterAssigned);
+    }
+
+    if (filterPhotos && filterPhotos !== "all") {
+      params.set("photos", filterPhotos);
+    }
+
+    if (filterDrawing === "current") {
+      params.set("sheet_id", id);
+    }
+
+    if (filterStartDate) {
+      params.set("start_date", filterStartDate);
+    }
+
+    if (filterEndDate) {
+      params.set("end_date", filterEndDate);
+    }
 
     const qs = params.toString();
     const url = `${BASE_URL}/projects/${pid}/report${qs ? `?${qs}` : ""}`;
@@ -1008,7 +1044,11 @@ export default function SheetDetail() {
           <div
             className="modal"
             onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: "420px" }}
+            style={{
+              maxWidth: "420px",
+              maxHeight: "85vh",
+              overflowY: "auto"
+            }}
           >
             <h3>Export Report</h3>
             <p
@@ -1055,16 +1095,106 @@ export default function SheetDetail() {
             >
               Assigned to
             </label>
-            <input
-              type="text"
-              placeholder="Person name (leave blank for all)"
+            <select
               value={filterAssigned}
               onChange={(e) => setFilterAssigned(e.target.value)}
-              style={{ width: "100%", marginBottom: "12px", padding: "8px" }}
-            />
+              style={{
+                width: "100%",
+                marginBottom: "12px",
+                padding: "8px"
+              }}
+            >
+              <option value="all">All assignees</option>
+
+              {assignees.map((a) => (
+                <option key={a.user_id} value={a.user_id}>
+                  {a.name} ({a.role})
+                </option>
+              ))}
+            </select>
 
             <label
-              style={{ display: "block", fontWeight: 600, marginBottom: "4px" }}
+              style={{
+                display: "block",
+                fontWeight: 600,
+                marginBottom: "4px"
+              }}
+            >
+              Drawing
+            </label>
+
+            <select
+              value={filterDrawing}
+              onChange={(e) => setFilterDrawing(e.target.value)}
+              style={{
+                width: "100%",
+                marginBottom: "12px",
+                padding: "8px"
+              }}
+            >
+              <option value="all">All drawings</option>
+              <option value="current">Current drawing only</option>
+            </select>
+
+            <label
+              style={{
+                display: "block",
+                fontWeight: 600,
+                marginBottom: "4px"
+              }}
+            >
+              Task creation date
+            </label>
+
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: "10px",
+                marginBottom: "12px"
+              }}
+            >
+              <div style={{ flex: "1 1 140px", minWidth: 0 }}>
+                <label style={{ fontSize: "12px" }}>
+                  Start date
+                </label>
+
+                <input
+                  type="date"
+                  value={filterStartDate}
+                  onChange={(e) => setFilterStartDate(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "8px",
+                    boxSizing: "border-box"
+                  }}
+                />
+              </div>
+
+              <div style={{ flex: "1 1 140px", minWidth: 0 }}>
+                <label style={{ fontSize: "12px" }}>
+                  End date
+                </label>
+
+                <input
+                  type="date"
+                  value={filterEndDate}
+                  onChange={(e) => setFilterEndDate(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "8px",
+                    boxSizing: "border-box"
+                  }}
+                />
+              </div>
+            </div>
+
+            <label
+              style={{
+                display: "block",
+                fontWeight: 600,
+                marginBottom: "4px"
+              }}
             >
               Photos
             </label>
@@ -1095,7 +1225,8 @@ export default function SheetDetail() {
             </div>
           </div>
         </div>
-      )}
-    </div>
+      )
+      }
+    </div >
   );
 }
