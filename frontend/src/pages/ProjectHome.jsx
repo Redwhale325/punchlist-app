@@ -47,7 +47,6 @@ export default function ProjectHome() {
 
   const [selectedTaskId, setSelectedTaskId] = useState(null);
 
-
   const [inviteRole, setInviteRole] = useState("contractor");
   const [inviteLink, setInviteLink] = useState("");
   const [inviteLoading, setInviteLoading] = useState(false);
@@ -56,7 +55,6 @@ export default function ProjectHome() {
   const [projectRole, setProjectRole] = useState(null);
   const globalRole = localStorage.getItem("role");
 
-  // Punch list filters
   const [filterStatus, setFilterStatus] = useState("all");
   const [filterType, setFilterType] = useState("");
   const [filterAssigned, setFilterAssigned] = useState("all");
@@ -72,11 +70,9 @@ export default function ProjectHome() {
     if (filterAssigned && filterAssigned !== "all") {
       params.set("assignee_id", filterAssigned);
     }
-
     if (filterSheet !== "all") {
       params.set("sheet_id", filterSheet);
     }
-
     if (filterQ.trim()) params.set("q", filterQ.trim());
     const qs = params.toString();
 
@@ -182,9 +178,7 @@ export default function ProjectHome() {
 
   const handleViewDrawing = (sheetId, taskId) => {
     if (!sheetId) return;
-
     setSelectedTaskId(null);
-
     navigate(`/sheets/${sheetId}`, {
       state: {
         fromProjectId: projectId,
@@ -193,20 +187,27 @@ export default function ProjectHome() {
     });
   };
 
-  const handleCloseSheetModal = () => { setNewSheetName(""); setNewSheetFile(null); setSheetFormError(""); setShowSheetModal(false); };
-
+  const handleCloseSheetModal = () => {
+    setNewSheetName("");
+    setNewSheetFile(null);
+    setSheetFormError("");
+    setShowSheetModal(false);
+  };
 
   const handleCreateSheet = async () => {
     setSheetFormError("");
     if (!newSheetName.trim()) return;
 
-    if (newSheetFile && (!newSheetFile.name.toLowerCase().endsWith(".pdf") || (newSheetFile.type && newSheetFile.type !== "application/pdf"))) {
+    if (
+      newSheetFile &&
+      (!newSheetFile.name.toLowerCase().endsWith(".pdf") ||
+        (newSheetFile.type && newSheetFile.type !== "application/pdf"))
+    ) {
       setSheetFormError("Only PDF files are allowed for drawing sheets.");
       return;
     }
 
     const formData = new FormData();
-
     formData.append("name", newSheetName);
     formData.append("project_id", projectId);
     if (newSheetFile) formData.append("file", newSheetFile);
@@ -255,14 +256,11 @@ export default function ProjectHome() {
     formData.append("project_id", projectId);
 
     try {
-      const res = await fetch(
-        `${BASE_URL}/sheets/${sheetId}/assign`,
-        {
-          method: "PATCH",
-          headers: authHeaders(),
-          body: formData,
-        }
-      );
+      const res = await fetch(`${BASE_URL}/sheets/${sheetId}/assign`, {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: formData,
+      });
       if (res.ok) {
         const assigned = await res.json();
         setSheets([assigned, ...sheets]);
@@ -308,7 +306,9 @@ export default function ProjectHome() {
     }
 
     if (sheets.length === 0) {
-      setTaskFormError("A drawing sheet must be added to this project before creating a task.");
+      setTaskFormError(
+        "A drawing sheet must be added to this project before creating a task."
+      );
       return;
     }
 
@@ -323,27 +323,26 @@ export default function ProjectHome() {
     }
 
     try {
-      const res = await fetch(
-        `${BASE_URL}/projects/${projectId}/tasks`,
-        {
-          method: "POST",
-          headers: authHeaders(true),
-          body: JSON.stringify({
-            title: newTaskTitle.trim(),
-            description: newTaskDescription || null,
-            type: newTaskType || null,
-            room_or_location: newTaskRoom.trim(),
-            sheet_id: Number(newTaskSheetId),
-            assignee_ids: newTaskAssigneeIds,
-          }),
-        }
-      );
+      const res = await fetch(`${BASE_URL}/projects/${projectId}/tasks`, {
+        method: "POST",
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          title: newTaskTitle.trim(),
+          description: newTaskDescription || null,
+          type: newTaskType || null,
+          room_or_location: newTaskRoom.trim(),
+          sheet_id: Number(newTaskSheetId),
+          assignee_ids: newTaskAssigneeIds,
+        }),
+      });
       if (res.ok) {
         handleCloseTaskModal();
         loadTasks();
       } else {
         const err = await res.json().catch(() => ({}));
-        setTaskFormError(typeof err.detail === "string" ? err.detail : "Failed to create task.");
+        setTaskFormError(
+          typeof err.detail === "string" ? err.detail : "Failed to create task."
+        );
       }
     } catch (err) {
       console.error(err);
@@ -370,17 +369,20 @@ export default function ProjectHome() {
   const generateInvite = async () => {
     setInviteLoading(true);
     try {
-      const res = await fetch(
-        `${BASE_URL}/projects/${projectId}/invite`,
-        {
-          method: "POST",
-          headers: authHeaders(true),
-          body: JSON.stringify({ role: inviteRole }),
-        }
-      );
+      const res = await fetch(`${BASE_URL}/projects/${projectId}/invite`, {
+        method: "POST",
+        headers: authHeaders(true),
+        body: JSON.stringify({ role: inviteRole }),
+      });
       if (res.ok) {
         const data = await res.json();
-        setInviteLink(data.invite_link);
+        const code =
+          data.code ||
+          data.invite_code ||
+          (data.invite_link &&
+            data.invite_link.split("/").filter(Boolean).pop());
+        // Always build /join/:code on the current frontend (Vercel)
+        setInviteLink(`${window.location.origin}/join/${code}`);
       } else {
         const err = await res.json().catch(() => ({}));
         alert(err.detail || "Failed to generate invite");
@@ -420,19 +422,15 @@ export default function ProjectHome() {
       if (filterStatus && filterStatus !== "all") {
         params.set("status", filterStatus);
       }
-
       if (filterType.trim()) {
         params.set("type", filterType.trim());
       }
-
       if (filterAssigned && filterAssigned !== "all") {
         params.set("assignee_id", filterAssigned);
       }
-
       if (filterSheet !== "all") {
         params.set("sheet_id", filterSheet);
       }
-
       if (filterQ.trim()) {
         params.set("q", filterQ.trim());
       }
@@ -440,12 +438,9 @@ export default function ProjectHome() {
 
     const qs = params.toString();
 
-    fetch(
-      `${BASE_URL}/projects/${projectId}/report${qs ? `?${qs}` : ""}`,
-      {
-        headers: authHeaders(),
-      }
-    )
+    fetch(`${BASE_URL}/projects/${projectId}/report${qs ? `?${qs}` : ""}`, {
+      headers: authHeaders(),
+    })
       .then((res) => {
         if (!res.ok) throw new Error("Failed to generate report");
         return res.blob();
@@ -557,24 +552,27 @@ export default function ProjectHome() {
           <nav className="project-home-nav" aria-label="Project navigation">
             <button
               type="button"
-              className={`project-home-nav-item ${activeSection === "overview" ? "active" : ""
-                }`}
+              className={`project-home-nav-item ${
+                activeSection === "overview" ? "active" : ""
+              }`}
               onClick={() => setActiveSection("overview")}
             >
               <span aria-hidden="true">▦</span> Overview
             </button>
             <button
               type="button"
-              className={`project-home-nav-item ${activeSection === "drawings" ? "active" : ""
-                }`}
+              className={`project-home-nav-item ${
+                activeSection === "drawings" ? "active" : ""
+              }`}
               onClick={() => setActiveSection("drawings")}
             >
               <span aria-hidden="true">▤</span> Drawings
             </button>
             <button
               type="button"
-              className={`project-home-nav-item ${activeSection === "punchlist" ? "active" : ""
-                }`}
+              className={`project-home-nav-item ${
+                activeSection === "punchlist" ? "active" : ""
+              }`}
               onClick={() => setActiveSection("punchlist")}
             >
               <span aria-hidden="true">☷</span> Punch List
@@ -582,8 +580,9 @@ export default function ProjectHome() {
             {can(projectRole, "invite") && (
               <button
                 type="button"
-                className={`project-home-nav-item ${activeSection === "members" ? "active" : ""
-                  }`}
+                className={`project-home-nav-item ${
+                  activeSection === "members" ? "active" : ""
+                }`}
                 onClick={() => setActiveSection("members")}
               >
                 <span aria-hidden="true">👤</span> Members
@@ -791,7 +790,6 @@ export default function ProjectHome() {
                     style={{ padding: "8px", borderRadius: "6px" }}
                   >
                     <option value="all">All drawings</option>
-
                     {sheets.map((sheet) => (
                       <option key={sheet.id} value={sheet.id}>
                         {sheet.name}
@@ -817,7 +815,8 @@ export default function ProjectHome() {
                   <p role="alert">{tasksError}</p>
                 ) : tasks.length === 0 ? (
                   <p>
-                    No tasks match. Create a task or place a marker on a drawing.
+                    No tasks match. Create a task or place a marker on a
+                    drawing.
                   </p>
                 ) : (
                   <div className="project-home-sheet-list">
@@ -851,10 +850,11 @@ export default function ProjectHome() {
                           </strong>
                           <small style={{ display: "block" }}>
                             {t.status}
-                            {` · Assigned: ${t.assignees?.length
-                              ? t.assignees.map((a) => a.name).join(", ")
-                              : t.assigned_to || "Unassigned"
-                              }`}
+                            {` · Assigned: ${
+                              t.assignees?.length
+                                ? t.assignees.map((a) => a.name).join(", ")
+                                : t.assigned_to || "Unassigned"
+                            }`}
                             {t.sheet_name && ` · ${t.sheet_name}`}
                             {t.page_number && ` · Page ${t.page_number}`}
                             {t.room_or_location && ` · ${t.room_or_location}`}
@@ -864,8 +864,8 @@ export default function ProjectHome() {
                                 · Closed by {t.closed_by}
                                 {t.closed_at
                                   ? ` (${new Date(
-                                    t.closed_at
-                                  ).toLocaleString()})`
+                                      t.closed_at
+                                    ).toLocaleString()})`
                                   : ""}
                               </>
                             )}
@@ -1025,18 +1025,17 @@ export default function ProjectHome() {
       </div>
 
       {showSheetModal && (
-        <div
-          className="modal-overlay"
-          onClick={handleCloseSheetModal}
-        >
+        <div className="modal-overlay" onClick={handleCloseSheetModal}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Create Sheet for this Project</h3>
             {sheetFormError && (
-              <p role="alert" style={{ color: "#dc2626", marginBottom: "12px" }}>
+              <p
+                role="alert"
+                style={{ color: "#dc2626", marginBottom: "12px" }}
+              >
                 {sheetFormError}
               </p>
             )}
-
             <input
               type="text"
               placeholder="Sheet name..."
@@ -1125,18 +1124,17 @@ export default function ProjectHome() {
       )}
 
       {showTaskModal && (
-        <div
-          className="modal-overlay"
-          onClick={handleCloseTaskModal}
-        >
+        <div className="modal-overlay" onClick={handleCloseTaskModal}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Create Task</h3>
             {taskFormError && (
-              <p role="alert" style={{ color: "#dc2626", marginBottom: "12px" }}>
+              <p
+                role="alert"
+                style={{ color: "#dc2626", marginBottom: "12px" }}
+              >
                 {taskFormError}
               </p>
             )}
-
             <input
               type="text"
               placeholder="Task title (required)"
@@ -1171,7 +1169,9 @@ export default function ProjectHome() {
               <select
                 value={newTaskSheetId}
                 onChange={(e) => setNewTaskSheetId(e.target.value)}
-                disabled={sheetsLoading || Boolean(sheetsError) || sheets.length === 0}
+                disabled={
+                  sheetsLoading || Boolean(sheetsError) || sheets.length === 0
+                }
                 style={{ width: "100%", marginTop: "6px" }}
               >
                 <option value="">
@@ -1218,6 +1218,7 @@ export default function ProjectHome() {
           </div>
         </div>
       )}
+
       {selectedTaskId !== null && (
         <TaskDetailsModal
           key={selectedTaskId}
