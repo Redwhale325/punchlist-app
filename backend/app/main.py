@@ -3,11 +3,11 @@ import shutil
 import secrets
 import io
 import json
+import mimetypes
 from datetime import datetime, date, timedelta
 from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 from typing import List, Optional
@@ -17,10 +17,11 @@ from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import inch
 from reportlab.lib.utils import ImageReader
-from pdf2image import convert_from_path
+from pdf2image import convert_from_bytes
 from PIL import Image, ImageDraw
 
-from app.database import Base, engine, get_db
+from app import storage
+from app.database import Base, SessionLocal, engine, get_db
 from app.models.sheet import Sheet
 from app.models.marker import Marker
 from app.models.project import Project
@@ -29,33 +30,50 @@ from app.models.task_assignment import TaskAssignment
 from app.models.user import User
 from app.models.project_member import ProjectMember
 from app.models.comment import Comment
+from app.models.invite import Invite
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI()
 
-os.makedirs("uploads", exist_ok=True)
-os.makedirs("uploads/evidence", exist_ok=True)
-app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+os.makedirs("uploads/evidence", exist_ok=True)  # only used when S3_BUCKET isn't set
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:5174",
-        "http://localhost:5178",
-        "http://localhost:5179",
-        "http://192.168.1.206:5173",
-    ],
+    allow_origins=[o for o in os.getenv("CORS_ORIGINS", "").split(",") if o],
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+):\d+",
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-invite_codes = {}
 
 SECRET_KEY = os.getenv("SECRET_KEY", "punchlist-dev-secret-change-in-production")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
+
+
+def bootstrap_admin():
+    email = os.getenv("ADMIN_EMAIL")
+    password = os.getenv("ADMIN_PASSWORD")
+    if not email or not password:
+        return
+    db = SessionLocal()
+    try:
+        if not db.query(User).filter(User.email == email).first():
+            db.add(
+                User(
+                    name=os.getenv("ADMIN_NAME", "Admin"),
+                    email=email,
+                    password_hash=pwd_context.hash(password),
+                    role="admin",
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
+
+
+bootstrap_admin()
 
 
 def create_access_token(user_id: int) -> str:
@@ -259,20 +277,23 @@ def create_invite(
         raise HTTPException(status_code=400, detail=f"Role must be one of: {valid_roles}")
 
     code = secrets.token_urlsafe(8)
-    invite_codes[code] = {"project_id": project_id, "role": data.role}
+    db.add(Invite(code=code, project_id=project_id, role=data.role))
+    db.commit()
+    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
     return {
         "invite_code": code,
-        "invite_link": f"http://localhost:5173/join/{code}",
+        "invite_link": f"{frontend_url}/join/{code}",
         "role": data.role,
         "project_id": project_id,
     }
 
 
 @app.get("/invite/{code}")
-def get_invite(code: str):
-    if code not in invite_codes:
+def get_invite(code: str, db: Session = Depends(get_db)):
+    invite = db.query(Invite).filter(Invite.code == code).first()
+    if not invite:
         raise HTTPException(status_code=404, detail="Invalid or expired invite code")
-    return invite_codes[code]
+    return {"project_id": invite.project_id, "role": invite.role}
 
 
 @app.post("/invite/{code}/join")
@@ -281,12 +302,12 @@ def join_project(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if code not in invite_codes:
+    invite = db.query(Invite).filter(Invite.code == code).first()
+    if not invite:
         raise HTTPException(status_code=404, detail="Invalid or expired invite code")
 
-    invite = invite_codes[code]
-    project_id = invite["project_id"]
-    role = invite["role"]
+    project_id = invite.project_id
+    role = invite.role
 
     existing = (
         db.query(ProjectMember)
@@ -305,8 +326,8 @@ def join_project(
         role=role,
     )
     db.add(member)
+    db.delete(invite)
     db.commit()
-    del invite_codes[code]
     return {"message": "Joined project", "project_id": project_id, "role": role}
 
 
@@ -407,6 +428,17 @@ class ProjectCreate(BaseModel):
 @app.get("/")
 def read_root():
     return {"status": "ok"}
+
+
+@app.get("/uploads/{key:path}")
+def serve_upload(key: str):
+    if ".." in key.split("/"):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    data = storage.read(f"uploads/{key}")
+    if data is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    media_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
+    return Response(content=data, media_type=media_type)
 
 
 @app.post("/projects", status_code=201)
@@ -510,86 +542,59 @@ def get_project(
 
 
 # ---------- PDF Report helpers ----------
-def _resolve_upload_path(url_path: Optional[str]) -> Optional[str]:
-    """Map DB path '/uploads/evidence/...' to a real file on disk."""
+def _load_upload_bytes(url_path: Optional[str], cache: Optional[dict] = None):
+    """Fetch a stored file ('/uploads/...') as bytes, or None if missing."""
     if not url_path:
         return None
+    if cache is not None and url_path in cache:
+        return cache[url_path]
 
-    cleaned = (
-        url_path.replace("\u202f", " ")
-        .replace("\xa0", " ")
-        .replace("\u2009", " ")
-        .strip()
-    )
-    rel = cleaned.lstrip("/")
-    basename = os.path.basename(rel)
-
-    evidence_dir = os.path.join(os.getcwd(), "uploads", "evidence")
-    uploads_dir = os.path.join(os.getcwd(), "uploads")
-
-    candidates = [
-        rel,
-        os.path.join(os.getcwd(), rel),
-        os.path.join(evidence_dir, basename),
-        os.path.join(uploads_dir, basename),
-    ]
-    for p in candidates:
-        p = os.path.normpath(p)
-        if os.path.isfile(p):
-            return p
-
-    if os.path.isdir(evidence_dir):
-        prefix = (
-            basename.split("_Screenshot")[0]
-            if "_Screenshot" in basename
-            else basename[:20]
+    key = url_path.strip().lstrip("/")
+    data = storage.read(key)
+    if data is None:
+        cleaned = (
+            url_path.replace("\u202f", " ")
+            .replace("\xa0", " ")
+            .replace("\u2009", " ")
+            .strip()
+            .lstrip("/")
         )
-        try:
-            for name in os.listdir(evidence_dir):
-                n = name.replace("\u202f", " ").replace("\xa0", " ")
-                b = basename.replace("\u202f", " ").replace("\xa0", " ")
-                if n == b or (prefix and n.startswith(prefix)):
-                    full = os.path.join(evidence_dir, name)
-                    if os.path.isfile(full):
-                        return full
-        except OSError:
-            pass
+        if cleaned != key:
+            data = storage.read(cleaned)
+    if data is None:
+        print(f"[report] file not found for: {url_path!r}")
 
-    print(f"[report] file not found for: {url_path!r}")
-    return None
+    if cache is not None:
+        cache[url_path] = data
+    return data
 
 
-def _resolve_pdf_path(pdf_path: Optional[str]) -> Optional[str]:
-    if not pdf_path:
+def _image_reader(data: Optional[bytes]):
+    if not data:
         return None
-    rel = pdf_path.lstrip("/")
-    candidates = [
-        rel,
-        os.path.join(os.getcwd(), rel),
-        os.path.join("uploads", os.path.basename(rel)),
-        os.path.join(os.getcwd(), "uploads", os.path.basename(rel)),
-    ]
-    for p in candidates:
-        p = os.path.normpath(p)
-        if os.path.isfile(p):
-            return p
-    return None
+    try:
+        return ImageReader(io.BytesIO(data))
+    except Exception as e:
+        print(f"[report] unreadable image: {e}")
+        return None
 
 
-def _marker_zoom_image(sheet: Sheet, marker: Marker, task_number: int, pad: float = 0.12):
+def _marker_zoom_image(
+    sheet: Sheet, marker: Marker, task_number: int, pad: float = 0.12, cache=None
+):
     """
     Render the sheet page, crop a zoomed region around the marker,
     draw a red pin, return a ReportLab ImageReader (or None on failure).
     """
-    pdf_file = _resolve_pdf_path(sheet.pdf_path)
-    if not pdf_file:
+    pdf_bytes = _load_upload_bytes(sheet.pdf_path, cache)
+    if not pdf_bytes:
         print(f"[report] sheet PDF missing: {sheet.pdf_path}")
         return None
 
     page = marker.page_number or 1
     try:
-        images = convert_from_path(
-            pdf_file, first_page=page, last_page=page, dpi=150
+        images = convert_from_bytes(
+            pdf_bytes, first_page=page, last_page=page, dpi=150
         )
     except Exception as e:
         print(f"[report] pdf2image failed: {e}")
@@ -961,6 +966,7 @@ def generate_report(
     c.showPage()
 
     # ── Task pages ─────────────────────────────────────────
+    pdf_cache = {}
     for t in tasks:
         # Header
         c.setFont("Helvetica-Bold", 16)
@@ -1026,7 +1032,7 @@ def generate_report(
             sheet = db.query(Sheet).filter(Sheet.id == marker.sheet_id).first()
             if sheet and sheet.pdf_path:
                 try:
-                    zoom = _marker_zoom_image(sheet, marker, t.task_number, pad=0.12)
+                    zoom = _marker_zoom_image(sheet, marker, t.task_number, pad=0.12, cache=pdf_cache)
                     if zoom:
                         c.setFont("Helvetica-Bold", 8)
                         c.setFillColorRGB(0.4, 0.4, 0.4)
@@ -1066,8 +1072,8 @@ def generate_report(
         img_y = 0.45 * inch
         gap = 0.25 * inch
 
-        before_path = _resolve_upload_path(t.before_image)
-        after_path = _resolve_upload_path(t.after_image)
+        before_path = _image_reader(_load_upload_bytes(t.before_image))
+        after_path = _image_reader(_load_upload_bytes(t.after_image))
 
         if before_path or after_path or t.before_image or t.after_image:
             c.setStrokeColorRGB(0.85, 0.85, 0.85)
@@ -1231,9 +1237,7 @@ async def create_sheet(
             raise HTTPException(status_code=400, detail="The uploaded file is not a valid PDF.",)
         
         filename = f"{name.replace(' ', '_').lower()}_{file.filename}"
-        save_path = os.path.join("uploads", filename)
-        with open(save_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        storage.save(file.file, f"uploads/{filename}", "application/pdf")
         pdf_path = f"/uploads/{filename}"
 
     new_sheet = Sheet(name=name, pdf_path=pdf_path, project_id=project_id)
@@ -1315,13 +1319,12 @@ def export_marked_drawing(
     if not sheet.pdf_path:
         raise HTTPException(status_code=400, detail="Sheet has no PDF")
 
-    rel = sheet.pdf_path.lstrip("/")
-    pdf_file = rel if os.path.isfile(rel) else os.path.join("uploads", os.path.basename(rel))
-    if not os.path.isfile(pdf_file):
+    pdf_bytes = _load_upload_bytes(sheet.pdf_path)
+    if not pdf_bytes:
         raise HTTPException(status_code=404, detail="PDF file missing on server")
 
     try:
-        images = convert_from_path(pdf_file, first_page=page, last_page=page, dpi=150)
+        images = convert_from_bytes(pdf_bytes, first_page=page, last_page=page, dpi=150)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to render PDF: {e}")
 
@@ -2505,9 +2508,7 @@ async def upload_before_image(
         raise HTTPException(status_code=403, detail="Not allowed to upload photos")
 
     filename = f"task_{task_id}_before_{file.filename}"
-    save_path = os.path.join("uploads/evidence", filename)
-    with open(save_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    storage.save(file.file, f"uploads/evidence/{filename}", file.content_type)
     task.before_image = f"/uploads/evidence/{filename}"
     db.commit()
     db.refresh(task)
@@ -2536,9 +2537,7 @@ async def upload_after_image(
         raise HTTPException(status_code=403, detail="Not allowed to upload photos")
 
     filename = f"task_{task_id}_after_{file.filename}"
-    save_path = os.path.join("uploads/evidence", filename)
-    with open(save_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    storage.save(file.file, f"uploads/evidence/{filename}", file.content_type)
     task.after_image = f"/uploads/evidence/{filename}"
     db.commit()
     db.refresh(task)
@@ -2616,8 +2615,8 @@ def list_punchlist(
         term = f"%{q.strip()}%"
         query = query.filter(
             (Task.title.ilike(term))
-            (Task.description.ilike(term))
-            (Task.room_or_location.ilike(term))
+            | (Task.description.ilike(term))
+            | (Task.room_or_location.ilike(term))
         )
 
     tasks = query.order_by(Task.task_number.desc()).all()
